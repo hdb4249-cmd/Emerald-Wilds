@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ads.AdMobManager
 import com.example.domain.model.AppScreen
 import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.TurnPhase
@@ -76,10 +77,20 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        AdMobManager.initializeWithConsent(this)
 
         setContent {
             EmeraldWildsTheme {
-                EmeraldWildsApp(viewModel = viewModel)
+                EmeraldWildsApp(
+                    viewModel = viewModel,
+                    onWatchAdReroll = {
+                        AdMobManager.showRewardedAd(
+                            activity = this@MainActivity,
+                            onRewarded = { viewModel.rerollCurrentCard() },
+                            onUnavailable = { msg -> viewModel.showExternalToast(msg) }
+                        )
+                    }
+                )
             }
         }
     }
@@ -120,7 +131,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 }
 
 @Composable
-fun EmeraldWildsApp(viewModel: GameViewModel) {
+fun EmeraldWildsApp(
+    viewModel: GameViewModel,
+    onWatchAdReroll: () -> Unit = {}
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val progress by viewModel.userProgress.collectAsStateWithLifecycle()
 
@@ -200,7 +214,9 @@ fun EmeraldWildsApp(viewModel: GameViewModel) {
                     site = site,
                     isChoiceMode = gs.turnPhase == TurnPhase.CHOICE_PENDING,
                     isBotTurn = actor?.isBot == true,
+                    adRerollUsed = gs.adRerollUsedThisTurn,
                     onSelectChoice = viewModel::selectEventChoice,
+                    onWatchAdReroll = onWatchAdReroll,
                     onContinue = viewModel::continueFromCard
                 )
             }

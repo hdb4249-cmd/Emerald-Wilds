@@ -8,6 +8,7 @@ import com.example.domain.model.EventEffectType
 import com.example.domain.model.ExpeditionSite
 import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.ExplorerType
+import com.example.domain.model.FloatingPopup
 import com.example.domain.model.GameState
 import com.example.domain.model.GlobalWeather
 import com.example.domain.model.ItemType
@@ -72,8 +73,8 @@ object GameEngine {
             turnPhase = TurnPhase.PRE_ROLL,
             players = players,
             boardTiles = tiles,
-            statusBanner = "${site.name} • ${players.first().name}'s turn — tap your box dice!",
-            recentLog = listOf("Expedition launched at ${site.name} (${site.twistBadge}).")
+            statusBanner = "${site.name} • ${players.first().name}'s turn — Tap ROLL DICE!",
+            recentLog = listOf("Expedition launched at ${site.name} (${site.twistBadge}) — 100 unique tiles.")
         )
     }
 
@@ -244,7 +245,9 @@ object GameEngine {
                         players = players,
                         statusBanner = msg,
                         recentLog = (listOf(msg) + state.recentLog).take(12),
-                        activeVfx = ActiveVfx(kind = VfxKind.BACKSTAB, message = "BACKSTAB! -${stolen}G", targetPlayerId = target.id, accentHex = 0xFFE04848)
+                        activeVfx = ActiveVfx(kind = VfxKind.BACKSTAB, message = "BACKSTAB! -${stolen}G", targetPlayerId = target.id, accentHex = 0xFFE04848),
+                        floatingPopups = listOf(FloatingPopup(tileIndex = target.tileIndex, text = "-${stolen}G", colorHex = 0xFFFF5E5B)),
+                        shakeTriggerId = System.nanoTime()
                     ) to msg
                 }
             }
@@ -461,7 +464,9 @@ object GameEngine {
             traps = traps,
             obstructions = obs,
             recentLog = (listOf(joined) + state.recentLog).take(12),
-            activeVfx = vfx
+            activeVfx = vfx,
+            floatingPopups = listOf(FloatingPopup(tileIndex = tileIndex, text = if (hitTrap != null) "TRAP!" else "BLOCKED!", colorHex = 0xFFFF6FE3)),
+            shakeTriggerId = if (hitTrap != null) System.nanoTime() else state.shakeTriggerId
         ) to joined
     }
 
@@ -526,7 +531,12 @@ object GameEngine {
             players[playerIdx] = currentPlayer
         }
 
-        val event = drawEvent(state.siteId, effectiveType, random)
+        // Deterministic unique card per tile (1..99), unless Hexed flipped a Green tile into a Red hazard!
+        val event = if (effectiveType == tile.type && tile.assignedEventId.isNotEmpty()) {
+            TileEventRegistry.byId(tile.assignedEventId) ?: drawEvent(state.siteId, effectiveType, random)
+        } else {
+            drawEvent(state.siteId, effectiveType, random)
+        }
         val combos = ComboResolver.evaluate(currentPlayer, event, state.weather)
 
         val updatedStats = currentPlayer.stats.copy(
@@ -548,6 +558,17 @@ object GameEngine {
         }
 
         val (appliedState, summary, extraTurn) = applyEventAndCombos(tempState, event, combos, null, random)
+        val afterPlayer = appliedState.players[playerIdx]
+        val popups = mutableListOf<FloatingPopup>()
+        val goldDiff = afterPlayer.gold - currentPlayer.gold
+        val heartDiff = afterPlayer.hearts - currentPlayer.hearts
+        if (goldDiff > 0) popups.add(FloatingPopup(tileIndex = tile.index, text = "+${goldDiff}G", colorHex = 0xFFFFD66B))
+        if (goldDiff < 0) popups.add(FloatingPopup(tileIndex = tile.index, text = "${goldDiff}G", colorHex = 0xFFFF8A80))
+        if (heartDiff > 0) popups.add(FloatingPopup(tileIndex = tile.index, text = "+$heartDiff ♥", colorHex = 0xFF4BE8A0))
+        if (heartDiff < 0) popups.add(FloatingPopup(tileIndex = tile.index, text = "$heartDiff ♥", colorHex = 0xFFFF5E5B))
+        if (combos.isNotEmpty()) popups.add(FloatingPopup(tileIndex = tile.index, text = "COMBO!", colorHex = 0xFFFFE57F))
+        val shouldShake = effectiveType == TileType.RED || event.effectType == EventEffectType.STAMPEDE_KNOCK || event.effectType == EventEffectType.QUAKE || heartDiff < 0
+
         return appliedState.copy(
             pendingCard = PendingCardState(event, combos, summary, tile.index, grantsExtraTurn = extraTurn),
             turnPhase = TurnPhase.RESOLVING_CARD,
@@ -555,7 +576,49 @@ object GameEngine {
             recentLog = (listOf("${currentPlayer.name}: $summary") + appliedState.recentLog).take(12),
             activeVfx = if (combos.isNotEmpty()) {
                 ActiveVfx(kind = VfxKind.COMBO, message = "COMBO: ${combos.first().name}", tileIndex = tile.index, accentHex = 0xFFFFD97D)
-            } else null
+            } else null,
+            floatingPopups = popups,
+            shakeTriggerId = if (shouldShake) System.nanoTime() else appliedState.shakeTriggerId
+        )
+    }
+
+    /**
+     * Re-rolls a player's pending tile card (triggered by watching a Rewarded Ad once per turn).
+     * Grants a fresh non-hazard boon/mystery card so watching an ad feels genuinely rewarding!
+     */
+    fun rerollPendingCard(state: GameState, random: Random = Random.Default): GameState {
+        val pending = state.pendingCard ?: return state
+        if (state.adRerollUsedThisTurn) return state
+        val playerIdx = state.activePlayerIndex
+        val currentPlayer = state.players.getOrNull(playerIdx) ?: return state
+        val freshType = if (pending.event.color == TileType.RED) {
+            if (random.nextFloat() < 0.65f) TileType.GREEN else TileType.BLUE
+        } else {
+            if (random.nextBoolean()) TileType.GREEN else TileType.BLUE
+        }
+        val altPool = TileEventRegistry.eventsForSiteAndType(state.siteId, freshType)
+            .filter { it.id != pending.event.id }
+        val freshEvent = altPool.randomOrNull(random) ?: return state
+        val combos = ComboResolver.evaluate(currentPlayer, freshEvent, state.weather)
+
+        if (freshEvent.choices.isNotEmpty()) {
+            return state.copy(
+                pendingCard = PendingCardState(freshEvent, combos, "${freshEvent.title}: Choose your new fate!", pending.tileIndex),
+                turnPhase = TurnPhase.CHOICE_PENDING,
+                adRerollUsedThisTurn = true,
+                lastEvent = freshEvent,
+                statusBanner = "RE-ROLLED! ${freshEvent.title}!"
+            )
+        }
+        val (applied, summary, extraTurn) = applyEventAndCombos(state, freshEvent, combos, null, random)
+        return applied.copy(
+            pendingCard = PendingCardState(freshEvent, combos, "RE-ROLLED! $summary", pending.tileIndex, grantsExtraTurn = extraTurn),
+            turnPhase = TurnPhase.RESOLVING_CARD,
+            adRerollUsedThisTurn = true,
+            lastEvent = freshEvent,
+            statusBanner = "RE-ROLLED! $summary",
+            recentLog = (listOf("${currentPlayer.name} re-rolled into ${freshEvent.title}!") + applied.recentLog).take(12),
+            floatingPopups = listOf(FloatingPopup(tileIndex = pending.tileIndex, text = "RE-ROLLED!", colorHex = 0xFFFFD66B))
         )
     }
 
@@ -1126,6 +1189,7 @@ object GameEngine {
             return state.copy(
                 players = players,
                 pendingCard = null,
+                adRerollUsedThisTurn = false,
                 turnPhase = TurnPhase.PRE_ROLL,
                 statusBanner = "${current.name} gets an EXTRA TURN!"
             )
@@ -1180,8 +1244,9 @@ object GameEngine {
             weatherRoundsLeft = weatherLeft,
             pendingCard = null,
             eliminationMessage = null,
+            adRerollUsedThisTurn = false,
             turnPhase = TurnPhase.PRE_ROLL,
-            statusBanner = "${players[nextIdx].name}'s turn$poisonNote — tap your box dice!"
+            statusBanner = "${players[nextIdx].name}'s turn$poisonNote — Tap ROLL DICE!"
         )
     }
 
@@ -1217,7 +1282,7 @@ object GameEngine {
             leader != null && Random.nextFloat() < 0.6f ->
                 Triple(TacticalActionType.SET_TRAP, null, findSmartTrapTile(state, bot))
             leader != null ->
-                Triple(TacticalActionType.OBSTRUCT, leader.id, (leader.tileIndex + 2).coerceIn(1, 58))
+                Triple(TacticalActionType.OBSTRUCT, leader.id, (leader.tileIndex + 2).coerceIn(1, BoardGenerator.TOTAL_TILES - 2))
             else -> null
         }
     }

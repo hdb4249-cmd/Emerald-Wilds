@@ -4,10 +4,17 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.SoundPool
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,12 +27,18 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Pure Kotlin procedural synthesizer generating distinct looping music and
- * themed sound effects for every expedition site with zero missing asset dependencies.
+ * Hybrid Audio Engine:
+ * 1) Automatically uses Media3 ExoPlayer for raw looping `.ogg`/`.mp3` music tracks
+ *    (`res/raw/bgm_<site>.ogg` & `bgm_<site>_intense.ogg`) and SoundPool for raw `.wav` Foley
+ *    (`res/raw/sfx_<key>.wav`) whenever present.
+ * 2) Falls back seamlessly to a rich multi-layer procedural jungle percussion & Foley engine
+ *    (djembe/conga drums, shaker grooves, warm marimba, rainforest wind bed, Tile #75+ war-drum layer,
+ *    wood-cup bone dice rattle, stone footsteps, and coin cascades).
  */
 class SynthesizedAudioEngine(context: Context) {
 
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val sampleRate = 22050
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -37,12 +50,39 @@ class SynthesizedAudioEngine(context: Context) {
 
     private var bgmJob: Job? = null
     private var bgmTrack: AudioTrack? = null
+    private var exoPlayer: ExoPlayer? = null
+    private val soundPool: SoundPool = SoundPool.Builder()
+        .setMaxStreams(6)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        )
+        .build()
+    private val rawSfxMap = mutableMapOf<String, Int>()
     private val sfxCache = mutableMapOf<String, ShortArray>()
 
     init {
-        // Pre-warm core SFX waveforms off the main thread
         scope.launch {
+            preloadRawSfxHooks()
             prebuildCommonSfx()
+        }
+    }
+
+    private fun preloadRawSfxHooks() {
+        val keys = listOf(
+            "ui_tap", "dice_shake", "dice_land", "pawn_hop", "card_flip",
+            "gold_collect", "tile_green", "tile_red", "tile_blue", "combo_trigger",
+            "heart_lose", "heart_heal", "shield_block", "help_chime", "backstab_slash",
+            "trap_snap", "obstruct_thud", "ability_cast", "unlock_chime", "victory_fanfare",
+            "beast_roar", "weather_thunder", "portal_warp"
+        )
+        keys.forEach { key ->
+            val resId = appContext.resources.getIdentifier("sfx_$key", "raw", appContext.packageName)
+            if (resId != 0) {
+                runCatching { rawSfxMap[key] = soundPool.load(appContext, resId, 1) }
+            }
         }
     }
 
@@ -62,7 +102,7 @@ class SynthesizedAudioEngine(context: Context) {
         val changed = siteId != currentSiteId || intense != isIntenseMode
         currentSiteId = siteId
         isIntenseMode = intense
-        if (musicEnabled && (changed || bgmJob?.isActive != true)) {
+        if (musicEnabled && (changed || (bgmJob?.isActive != true && exoPlayer == null))) {
             startBgmLoop()
         }
     }
@@ -77,6 +117,7 @@ class SynthesizedAudioEngine(context: Context) {
 
     fun release() {
         stopBgm()
+        runCatching { soundPool.release() }
     }
 
     private fun stopBgm() {
@@ -88,15 +129,46 @@ class SynthesizedAudioEngine(context: Context) {
             bgmTrack?.release()
         }
         bgmTrack = null
+        mainHandler.post {
+            runCatching {
+                exoPlayer?.stop()
+                exoPlayer?.release()
+            }
+            exoPlayer = null
+        }
     }
 
     private fun startBgmLoop() {
         stopBgm()
         if (!musicEnabled) return
 
+        val siteSnapshot = currentSiteId
+        val intenseSnapshot = isIntenseMode
+        // Try real raw audio via Media3 ExoPlayer first
+        val rawName = if (intenseSnapshot) "bgm_${siteSnapshot}_intense" else "bgm_$siteSnapshot"
+        val rawResId = appContext.resources.getIdentifier(rawName, "raw", appContext.packageName)
+            .takeIf { it != 0 }
+            ?: appContext.resources.getIdentifier("bgm_$siteSnapshot", "raw", appContext.packageName)
+
+        if (rawResId != 0) {
+            mainHandler.post {
+                runCatching {
+                    val uri = Uri.parse("android.resource://${appContext.packageName}/$rawResId")
+                    val player = ExoPlayer.Builder(appContext).build().apply {
+                        setMediaItem(MediaItem.fromUri(uri))
+                        repeatMode = Player.REPEAT_MODE_ALL
+                        volume = 0.55f
+                        prepare()
+                        play()
+                    }
+                    exoPlayer = player
+                }
+            }
+            return
+        }
+
+        // Rich multi-layer procedural jungle percussion & rainforest ambience fallback
         bgmJob = scope.launch {
-            val siteSnapshot = currentSiteId
-            val intenseSnapshot = isIntenseMode
             val bufferSize = AudioTrack.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_OUT_MONO,
@@ -124,17 +196,14 @@ class SynthesizedAudioEngine(context: Context) {
             }.getOrNull() ?: return@launch
 
             bgmTrack = track
-            val loopPcm = synthesizeSiteLoop(siteSnapshot, intenseSnapshot)
+            val loopPcm = synthesizeMultiLayerJungleLoop(siteSnapshot, intenseSnapshot)
             runCatching { track.play() }
 
             var offset = 0
             val chunk = 2048
             while (isActive && musicEnabled) {
                 val end = (offset + chunk).coerceAtMost(loopPcm.size)
-                val count = end - offset
-                runCatching {
-                    track.write(loopPcm, offset, count)
-                }
+                runCatching { track.write(loopPcm, offset, end - offset) }
                 offset = if (end >= loopPcm.size) 0 else end
             }
 
@@ -146,145 +215,142 @@ class SynthesizedAudioEngine(context: Context) {
     }
 
     /**
-     * Generates a seamless 4-bar rhythmic soundtrack unique to each expedition site.
+     * Synthesizes a warm 4-bar tribal jungle groove with 5 distinct acoustic layers:
+     * 1. Filtered rainforest breeze / mist ambience bed
+     * 2. Deep djembe / conga drum pattern (+ pounding war drums past Tile #75!)
+     * 3. Off-beat shaker / gourd rattle & woodblock clave
+     * 4. Woody marimba / kalimba / glass flute melody tailored per expedition site
+     * 5. Warm harmonic drone bass pulse
      */
-    private fun synthesizeSiteLoop(siteId: String, intense: Boolean): ShortArray {
+    private fun synthesizeMultiLayerJungleLoop(siteId: String, intense: Boolean): ShortArray {
         val bpm = when (siteId) {
-            "emerald_canopy" -> if (intense) 128.0 else 102.0
+            "emerald_canopy" -> if (intense) 128.0 else 100.0
             "sunken_ruins" -> if (intense) 114.0 else 86.0
             "volcanic_cavern" -> if (intense) 136.0 else 112.0
             "mystic_swamp" -> if (intense) 118.0 else 90.0
-            else -> 94.0 // menu
+            else -> 94.0
         }
-        val beatsPerLoop = 16
-        val secPerBeat = 60.0 / bpm
-        val totalSamples = (secPerBeat * beatsPerLoop * sampleRate).toInt()
+        val steps = 32 // 16th/8th feel over 4 bars
+        val secPerStep = (60.0 / bpm) * 0.5
+        val totalSamples = (secPerStep * steps * sampleRate).toInt()
         val mix = FloatArray(totalSamples)
 
-        // Distinct musical scales (Hz) for every biome
+        // Layer 1: Gentle low-passed rainforest wind / water bed
+        val rng = Random(siteId.hashCode())
+        var lpState = 0.0
+        val bedAmp = if (siteId == "sunken_ruins") 0.032f else 0.022f
+        val lpAlpha = if (siteId == "volcanic_cavern") 0.04 else 0.08
+        for (i in 0 until totalSamples) {
+            val white = rng.nextDouble() * 2.0 - 1.0
+            lpState += lpAlpha * (white - lpState)
+            val swell = 0.72 + 0.28 * sin(2.0 * PI * i.toDouble() / totalSamples)
+            mix[i] += (lpState * swell * bedAmp).toFloat()
+        }
+
         val scale = when (siteId) {
-            "emerald_canopy" -> doubleArrayOf(261.63, 293.66, 329.63, 392.00, 440.00, 523.25) // Warm C major pentatonic marimba
-            "sunken_ruins" -> doubleArrayOf(220.00, 261.63, 293.66, 329.63, 392.00, 440.00) // Cavernous A minor pentatonic
-            "volcanic_cavern" -> doubleArrayOf(146.83, 155.56, 196.00, 220.00, 233.08, 293.66) // Tense D Phrygian
-            "mystic_swamp" -> doubleArrayOf(196.00, 220.00, 233.08, 293.66, 329.63, 392.00) // Mysterious G Dorian
-            else -> doubleArrayOf(246.94, 293.66, 329.63, 369.99, 440.00) // Menu mystery
+            "emerald_canopy" -> doubleArrayOf(261.63, 293.66, 329.63, 392.00, 440.00, 523.25)
+            "sunken_ruins" -> doubleArrayOf(220.00, 261.63, 293.66, 329.63, 392.00, 440.00)
+            "volcanic_cavern" -> doubleArrayOf(146.83, 155.56, 196.00, 220.00, 233.08, 293.66)
+            "mystic_swamp" -> doubleArrayOf(196.00, 220.00, 233.08, 293.66, 329.63, 392.00)
+            else -> doubleArrayOf(246.94, 293.66, 329.63, 369.99, 440.00)
+        }
+        val melody = when (siteId) {
+            "emerald_canopy" -> intArrayOf(0, -1, 2, 3, -1, 4, 2, -1, 5, -1, 4, 3, 2, -1, 1, -1, 0, -1, 2, 4, -1, 3, 2, -1, 1, -1, 3, 2, 0, -1, -1, -1)
+            "sunken_ruins" -> intArrayOf(0, -1, -1, 3, 2, -1, 4, -1, 2, -1, 0, -1, 1, -1, 5, -1, 3, -1, 4, -1, 2, -1, 1, -1, 0, -1, 2, -1, 1, -1, -1, -1)
+            "volcanic_cavern" -> intArrayOf(0, 1, -1, 0, 3, -1, 2, 1, 0, -1, 4, -1, 3, 1, 2, -1, 0, 1, -1, 3, 2, 0, 1, -1, 4, -1, 3, 2, 1, -1, 0, -1)
+            else -> intArrayOf(0, -1, 2, -1, 4, -1, 3, 1, -1, 5, -1, 2, 3, -1, 0, -1, 1, -1, 2, 4, -1, 3, -1, 5, -1, 4, 2, -1, 1, -1, 0, -1)
         }
 
-        val melodyPattern = when (siteId) {
-            "emerald_canopy" -> intArrayOf(0, 2, 3, 2, 4, 3, 2, 1, 0, 2, 5, 4, 3, 2, 1, 2)
-            "sunken_ruins" -> intArrayOf(0, -1, 3, 2, 4, -1, 2, 0, 1, -1, 5, 3, 4, -1, 2, 1)
-            "volcanic_cavern" -> intArrayOf(0, 1, 0, 3, 2, 1, 0, -1, 0, 4, 3, 1, 2, 0, 1, 0)
-            "mystic_swamp" -> intArrayOf(0, -1, 2, 4, -1, 3, 1, -1, 5, -1, 2, 3, 0, -1, 1, -1)
-            else -> intArrayOf(0, 2, 3, -1, 4, 2, 1, -1, 0, 3, 4, -1, 2, 1, 0, -1)
-        }
+        for (step in 0 until steps) {
+            val start = (step * secPerStep * sampleRate).toInt()
+            val posInBar = step % 8
 
-        for (step in 0 until beatsPerLoop) {
-            val start = (step * secPerBeat * sampleRate).toInt()
-            // 1. Percussion layer
-            val isKick = when (siteId) {
-                "volcanic_cavern" -> step % 2 == 0 || (intense && step % 4 == 3)
-                "sunken_ruins" -> step % 4 == 0 || step % 8 == 6
-                "mystic_swamp" -> step % 4 == 0
-                else -> step % 4 == 0 || step % 4 == 2 && intense
-            }
-            if (isKick) {
-                val baseFreq = if (siteId == "volcanic_cavern") 72.0 else 95.0
-                addDrumHit(mix, start, baseFreq, if (intense) 0.24f else 0.17f, 0.24)
-            }
-            // Off-beat tribal woodblock / droplet / ember tick
-            val isRim = when (siteId) {
-                "emerald_canopy" -> step % 2 == 1
-                "sunken_ruins" -> step % 3 == 1
-                "volcanic_cavern" -> step % 4 == 1 || step % 4 == 3
-                else -> step % 4 == 2
-            }
-            if (isRim) {
-                val tickFreq = when (siteId) {
-                    "sunken_ruins" -> 880.0 + (step % 3) * 140.0
-                    "volcanic_cavern" -> 210.0
-                    "mystic_swamp" -> 620.0
-                    else -> 460.0
+            // Layer 2: Djembe Bass / Slap + Intense Tile #75+ War Drum Roll
+            when (posInBar) {
+                0 -> addDjembe(mix, start, 96.0, if (intense) 0.28f else 0.20f, isBass = true)
+                3 -> addDjembe(mix, start, 185.0, if (intense) 0.16f else 0.11f, isBass = false)
+                4 -> if (intense || siteId == "volcanic_cavern") {
+                    addDjembe(mix, start, 82.0, if (intense) 0.25f else 0.16f, isBass = true)
                 }
-                addPercussionTick(mix, start + (secPerBeat * 0.5 * sampleRate).toInt(), tickFreq, 0.06f)
+                6 -> addDjembe(mix, start, 155.0, 0.14f, isBass = false)
+                7 -> if (intense) addDjembe(mix, start, 118.0, 0.19f, isBass = true)
             }
 
-            // 2. Melodic voice tailored to site
-            val noteIdx = melodyPattern[step]
+            // Layer 3: Gourd Shaker & Tribal Woodblock Clave
+            if (step % 2 == 1 || intense) {
+                addShaker(mix, start, if (posInBar % 2 == 1) 0.048f else 0.028f, rng)
+            }
+            if (posInBar == 2 || posInBar == 5) {
+                val woodFreq = if (siteId == "sunken_ruins") 920.0 else 560.0
+                addWoodblock(mix, start, woodFreq, 0.055f)
+            }
+
+            // Layer 4: Woody Marimba / Kalimba Melody with warm overtone resonance
+            val noteIdx = melody[step % melody.size]
             if (noteIdx >= 0) {
                 val freq = scale[noteIdx % scale.size]
-                val amp = when (siteId) {
-                    "emerald_canopy" -> 0.14f
-                    "sunken_ruins" -> 0.13f
-                    "volcanic_cavern" -> 0.11f
-                    "mystic_swamp" -> 0.12f
-                    else -> 0.10f
-                }
                 val decay = when (siteId) {
-                    "sunken_ruins" -> 1.8
-                    "mystic_swamp" -> 1.4
-                    "volcanic_cavern" -> 3.6
-                    else -> 2.8
+                    "sunken_ruins" -> 2.1
+                    "mystic_swamp" -> 1.8
+                    else -> 3.4
                 }
-                val harmonic = when (siteId) {
-                    "emerald_canopy" -> 0.35 // marimba warmth
-                    "sunken_ruins" -> 0.15 // glass flute
-                    "volcanic_cavern" -> 0.55 // brassy grit
-                    "mystic_swamp" -> 0.42 // eerie bell
-                    else -> 0.25
-                }
-                addTone(mix, start, freq, amp, decay, harmonic, 0.55)
+                addMarimbaNote(mix, start, freq, 0.125f, decay, siteId == "volcanic_cavern")
             }
 
-            // 3. Soft bass drone pulse on downbeats
-            if (step % 4 == 0) {
-                val root = scale[0] * 0.5
-                addTone(mix, start, root, if (intense) 0.13f else 0.09f, 1.4, 0.12, 0.95)
+            // Layer 5: Warm low bass drone pulse every bar
+            if (posInBar == 0) {
+                addMarimbaNote(mix, start, scale[0] * 0.5, if (intense) 0.15f else 0.10f, 1.3, false)
             }
         }
 
-        // Convert float mix to safe 16-bit PCM with gentle limiting
+        // Soft master limiting to avoid clipping on speakers
         return ShortArray(totalSamples) { i ->
-            val clamped = mix[i].coerceIn(-0.92f, 0.92f)
-            (clamped * Short.MAX_VALUE * 0.62f).toInt().toShort()
+            val v = mix[i].coerceIn(-0.94f, 0.94f)
+            (v * Short.MAX_VALUE * 0.68f).toInt().toShort()
         }
     }
 
     private fun prebuildCommonSfx() {
-        sfxCache["ui_tap"] = makeSweep(520.0, 260.0, 0.055, 0.35f)
-        sfxCache["dice_shake"] = makeNoiseBurst(0.18, 0.28f, rattle = true)
-        sfxCache["dice_land"] = makeDoubleClick(320.0, 210.0)
-        sfxCache["card_flip"] = makeSweep(280.0, 720.0, 0.12, 0.24f)
-        sfxCache["gold_collect"] = makeArpeggio(doubleArrayOf(880.0, 1174.66, 1567.98), 0.28, 0.28f)
-        sfxCache["tile_green"] = makeArpeggio(doubleArrayOf(523.25, 659.25, 783.99, 1046.5), 0.36, 0.26f)
-        sfxCache["tile_red"] = makeSweep(190.0, 72.0, 0.38, 0.42f, gritty = true)
-        sfxCache["tile_blue"] = makeArpeggio(doubleArrayOf(440.0, 587.33, 880.0, 1174.66), 0.35, 0.24f)
-        sfxCache["combo_trigger"] = makeArpeggio(doubleArrayOf(523.25, 659.25, 783.99, 987.77, 1318.51), 0.55, 0.34f)
-        sfxCache["heart_lose"] = makeSweep(150.0, 55.0, 0.28, 0.48f, gritty = true)
-        sfxCache["heart_heal"] = makeArpeggio(doubleArrayOf(392.0, 523.25, 659.25), 0.32, 0.26f)
-        sfxCache["shield_block"] = makeSweep(780.0, 420.0, 0.22, 0.35f)
-        sfxCache["help_chime"] = makeArpeggio(doubleArrayOf(493.88, 659.25, 783.99), 0.32, 0.28f)
-        sfxCache["backstab_slash"] = makeNoiseBurst(0.16, 0.42f, rattle = false)
-        sfxCache["trap_snap"] = makeDoubleClick(180.0, 920.0)
-        sfxCache["obstruct_thud"] = makeSweep(130.0, 48.0, 0.24, 0.46f, gritty = true)
-        sfxCache["ability_cast"] = makeArpeggio(doubleArrayOf(349.23, 523.25, 698.46, 1046.5), 0.42, 0.30f)
-        sfxCache["unlock_chime"] = makeArpeggio(doubleArrayOf(523.25, 659.25, 783.99, 1046.5, 1318.51), 0.65, 0.36f)
-        sfxCache["victory_fanfare"] = makeArpeggio(doubleArrayOf(392.0, 523.25, 659.25, 783.99, 1046.5), 0.95, 0.38f)
-        sfxCache["beast_roar"] = makeSweep(220.0, 80.0, 0.36, 0.38f, gritty = true)
-        sfxCache["weather_thunder"] = makeNoiseBurst(0.45, 0.35f, rattle = false)
-        sfxCache["portal_warp"] = makeSweep(240.0, 1280.0, 0.30, 0.25f)
+        sfxCache["ui_tap"] = makeWoodClick(540.0, 0.048, 0.34f)
+        sfxCache["dice_shake"] = makeDiceCupRattle()
+        sfxCache["dice_land"] = makeDoubleWoodBounce(310.0, 215.0)
+        sfxCache["card_flip"] = makeCardWhoosh()
+        sfxCache["gold_collect"] = makeChimeCascade(doubleArrayOf(987.77, 1318.51, 1567.98, 1975.53), 0.38, 0.28f)
+        sfxCache["tile_green"] = makeChimeCascade(doubleArrayOf(523.25, 659.25, 783.99, 1046.5), 0.42, 0.28f)
+        sfxCache["tile_red"] = makeLowHazardHit()
+        sfxCache["tile_blue"] = makeChimeCascade(doubleArrayOf(440.0, 587.33, 880.0, 1174.66), 0.40, 0.26f)
+        sfxCache["combo_trigger"] = makeChimeCascade(doubleArrayOf(523.25, 659.25, 783.99, 987.77, 1318.51, 1567.98), 0.62, 0.34f)
+        sfxCache["heart_lose"] = makeLowHazardHit()
+        sfxCache["heart_heal"] = makeChimeCascade(doubleArrayOf(392.0, 523.25, 659.25, 783.99), 0.36, 0.28f)
+        sfxCache["shield_block"] = makeWoodClick(780.0, 0.20, 0.36f)
+        sfxCache["help_chime"] = makeChimeCascade(doubleArrayOf(493.88, 659.25, 783.99), 0.35, 0.28f)
+        sfxCache["backstab_slash"] = makeSlashWhoosh()
+        sfxCache["trap_snap"] = makeDoubleWoodBounce(165.0, 880.0)
+        sfxCache["obstruct_thud"] = makeLowHazardHit()
+        sfxCache["ability_cast"] = makeChimeCascade(doubleArrayOf(349.23, 523.25, 698.46, 1046.5), 0.46, 0.30f)
+        sfxCache["unlock_chime"] = makeChimeCascade(doubleArrayOf(523.25, 659.25, 783.99, 1046.5, 1318.51), 0.65, 0.36f)
+        sfxCache["victory_fanfare"] = makeChimeCascade(doubleArrayOf(392.0, 523.25, 659.25, 783.99, 1046.5, 1318.51), 0.95, 0.38f)
+        sfxCache["beast_roar"] = makeJaguarRumble()
+        sfxCache["weather_thunder"] = makeThunderRoll()
+        sfxCache["portal_warp"] = makeCardWhoosh()
     }
 
     fun playSfx(key: String, hopStep: Int = 0) {
         if (!sfxEnabled) return
+        // Use SoundPool real raw Foley file if bundled
+        rawSfxMap[key]?.let { soundId ->
+            runCatching { soundPool.play(soundId, 0.9f, 0.9f, 1, 0, if (key == "pawn_hop") 0.92f + hopStep * 0.04f else 1f) }
+            return
+        }
         scope.launch {
             val pcm = if (key == "pawn_hop") {
                 val base = when (currentSiteId) {
-                    "sunken_ruins" -> 420.0
-                    "volcanic_cavern" -> 260.0
-                    "mystic_swamp" -> 360.0
-                    else -> 340.0
+                    "sunken_ruins" -> 360.0
+                    "volcanic_cavern" -> 215.0
+                    "mystic_swamp" -> 285.0
+                    else -> 255.0
                 }
-                makeSweep(base + hopStep * 28.0, base * 0.62 + hopStep * 20.0, 0.065, 0.28f)
+                makeWoodClick(base + hopStep * 22.0, 0.075, 0.32f)
             } else {
                 sfxCache[key] ?: sfxCache["ui_tap"] ?: return@launch
             }
@@ -306,7 +372,7 @@ class SynthesizedAudioEngine(context: Context) {
                 vibrator.vibrate(
                     VibrationEffect.createOneShot(
                         if (strong) 55L else 22L,
-                        if (strong) 180 else 90
+                        if (strong) 185 else 95
                     )
                 )
             } else {
@@ -346,94 +412,155 @@ class SynthesizedAudioEngine(context: Context) {
         }
     }
 
-    private fun addDrumHit(out: FloatArray, start: Int, baseFreq: Double, amp: Float, durationSec: Double) {
-        val len = (durationSec * sampleRate).toInt()
+    private fun addDjembe(out: FloatArray, start: Int, baseFreq: Double, amp: Float, isBass: Boolean) {
+        val dur = if (isBass) 0.28 else 0.14
+        val len = (dur * sampleRate).toInt()
+        val rng = Random(start + 7)
         for (i in 0 until len) {
             val idx = start + i
             if (idx >= out.size) break
             val t = i.toDouble() / sampleRate
-            val freq = baseFreq * exp(-t * 14.0) + 38.0
-            val env = exp(-t * 13.0)
-            out[idx] += (sin(2.0 * PI * freq * t) * env * amp).toFloat()
+            val pitchDrop = if (isBass) baseFreq * exp(-t * 11.0) + 44.0 else baseFreq * exp(-t * 22.0) + 110.0
+            val body = sin(2.0 * PI * pitchDrop * t) * exp(-t * if (isBass) 10.5 else 24.0)
+            val slap = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 68.0) * if (isBass) 0.25 else 0.65
+            out[idx] += ((body * 0.85 + slap * 0.35) * amp).toFloat()
         }
     }
 
-    private fun addPercussionTick(out: FloatArray, start: Int, freq: Double, amp: Float) {
-        val len = (0.06 * sampleRate).toInt()
+    private fun addShaker(out: FloatArray, start: Int, amp: Float, rng: Random) {
+        val len = (0.07 * sampleRate).toInt()
+        var prev = 0.0
+        for (i in 0 until len) {
+            val idx = start + i
+            if (idx >= out.size) break
+            val p = i.toDouble() / len
+            val env = sin(p * PI) * exp(-p * 2.2)
+            val n = rng.nextDouble() * 2.0 - 1.0
+            val hp = n - prev
+            prev = n * 0.72
+            out[idx] += (hp * env * amp).toFloat()
+        }
+    }
+
+    private fun addWoodblock(out: FloatArray, start: Int, freq: Double, amp: Float) {
+        val len = (0.065 * sampleRate).toInt()
         for (i in 0 until len) {
             val idx = start + i
             if (idx >= out.size) break
             val t = i.toDouble() / sampleRate
-            val env = exp(-t * 58.0)
-            out[idx] += (sin(2.0 * PI * freq * t) * env * amp).toFloat()
+            val env = exp(-t * 62.0)
+            val s = sin(2.0 * PI * freq * t) + 0.45 * sin(2.0 * PI * freq * 2.75 * t)
+            out[idx] += (s * env * amp).toFloat()
         }
     }
 
-    private fun addTone(
-        out: FloatArray,
-        start: Int,
-        freq: Double,
-        amp: Float,
-        decayRate: Double,
-        harmonicMix: Double,
-        durationSec: Double
-    ) {
-        val len = (durationSec * sampleRate).toInt()
+    private fun addMarimbaNote(out: FloatArray, start: Int, freq: Double, amp: Float, decay: Double, gritty: Boolean) {
+        val len = (0.58 * sampleRate).toInt()
         for (i in 0 until len) {
             val idx = start + i
             if (idx >= out.size) break
             val t = i.toDouble() / sampleRate
-            val attack = (t / 0.008).coerceAtMost(1.0)
-            val env = attack * exp(-t * decayRate)
-            val wave = sin(2.0 * PI * freq * t) + harmonicMix * sin(2.0 * PI * freq * 2.0 * t)
-            out[idx] += (wave * env * amp * 0.72).toFloat()
+            val attack = (t / 0.006).coerceAtMost(1.0)
+            val env = attack * exp(-t * decay)
+            val overtoneEnv = exp(-t * decay * 2.9)
+            val base = sin(2.0 * PI * freq * t)
+            val over = sin(2.0 * PI * freq * (if (gritty) 2.5 else 4.0) * t) * overtoneEnv * 0.32
+            out[idx] += ((base + over) * env * amp * 0.78).toFloat()
         }
     }
 
-    private fun makeSweep(startFreq: Double, endFreq: Double, durationSec: Double, amp: Float, gritty: Boolean = false): ShortArray {
+    private fun makeWoodClick(freq: Double, durationSec: Double, amp: Float): ShortArray {
         val len = (durationSec * sampleRate).toInt()
-        var phase = 0.0
+        val buf = FloatArray(len)
+        addWoodblock(buf, 0, freq, amp)
+        return ShortArray(len) { i -> (buf[i].coerceIn(-0.95f, 0.95f) * Short.MAX_VALUE).toInt().toShort() }
+    }
+
+    private fun makeDiceCupRattle(): ShortArray {
+        val len = (0.28 * sampleRate).toInt()
+        val buf = FloatArray(len)
+        val rng = Random(99)
+        listOf(0.0, 0.048, 0.095, 0.145, 0.195, 0.235).forEachIndexed { idx, sec ->
+            addWoodblock(buf, (sec * sampleRate).toInt(), 360.0 + idx * 55.0 + rng.nextInt(80), 0.32f - idx * 0.03f)
+        }
+        return ShortArray(len) { i -> (buf[i].coerceIn(-0.95f, 0.95f) * Short.MAX_VALUE).toInt().toShort() }
+    }
+
+    private fun makeDoubleWoodBounce(f1: Double, f2: Double): ShortArray {
+        val len = (0.20 * sampleRate).toInt()
+        val buf = FloatArray(len)
+        addWoodblock(buf, 0, f1, 0.56f)
+        addWoodblock(buf, (0.08 * sampleRate).toInt(), f2, 0.44f)
+        return ShortArray(len) { i -> (buf[i].coerceIn(-0.95f, 0.95f) * Short.MAX_VALUE).toInt().toShort() }
+    }
+
+    private fun makeCardWhoosh(): ShortArray {
+        val len = (0.20 * sampleRate).toInt()
+        val rng = Random(21)
+        var lp = 0.0
         return ShortArray(len) { i ->
             val p = i.toDouble() / len
-            val freq = startFreq + (endFreq - startFreq) * p
-            phase += 2.0 * PI * freq / sampleRate
-            val env = exp(-p * 3.8) * (1.0 - p * 0.15)
-            var s = sin(phase)
-            if (gritty) s += 0.45 * sin(phase * 2.1)
-            (s * env * amp * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            val env = sin(p * PI)
+            val n = rng.nextDouble() * 2.0 - 1.0
+            lp += (0.05 + p * 0.25) * (n - lp)
+            (lp * env * 0.36 * Short.MAX_VALUE).toInt().toShort()
         }
     }
 
-    private fun makeArpeggio(freqs: DoubleArray, durationSec: Double, amp: Float): ShortArray {
+    private fun makeSlashWhoosh(): ShortArray {
+        val len = (0.18 * sampleRate).toInt()
+        val rng = Random(33)
+        var prev = 0.0
+        return ShortArray(len) { i ->
+            val p = i.toDouble() / len
+            val env = exp(-p * 3.5) * sin(p * PI)
+            val n = rng.nextDouble() * 2.0 - 1.0
+            val hp = n - prev
+            prev = n * 0.65
+            (hp * env * 0.46 * Short.MAX_VALUE).toInt().toShort()
+        }
+    }
+
+    private fun makeLowHazardHit(): ShortArray {
+        val len = (0.36 * sampleRate).toInt()
+        val buf = FloatArray(len)
+        addDjembe(buf, 0, 125.0, 0.72f, isBass = true)
+        return ShortArray(len) { i -> (buf[i].coerceIn(-0.95f, 0.95f) * Short.MAX_VALUE).toInt().toShort() }
+    }
+
+    private fun makeJaguarRumble(): ShortArray {
+        val len = (0.42 * sampleRate).toInt()
+        val rng = Random(12)
+        var lp = 0.0
+        return ShortArray(len) { i ->
+            val p = i.toDouble() / len
+            val env = sin(p * PI) * exp(-p * 1.4)
+            val roar = sin(2.0 * PI * (120.0 - 55.0 * p) * i / sampleRate) * 0.5 + (rng.nextDouble() * 2.0 - 1.0) * 0.6
+            lp += 0.14 * (roar - lp)
+            (lp * env * 0.52 * Short.MAX_VALUE).toInt().toShort()
+        }
+    }
+
+    private fun makeThunderRoll(): ShortArray {
+        val len = (0.58 * sampleRate).toInt()
+        val rng = Random(55)
+        var lp = 0.0
+        return ShortArray(len) { i ->
+            val p = i.toDouble() / len
+            val env = exp(-p * 2.6)
+            val n = rng.nextDouble() * 2.0 - 1.0
+            lp += 0.045 * (n - lp)
+            (lp * env * 0.85 * Short.MAX_VALUE).toInt().toShort()
+        }
+    }
+
+    private fun makeChimeCascade(freqs: DoubleArray, durationSec: Double, amp: Float): ShortArray {
         val len = (durationSec * sampleRate).toInt()
         val buf = FloatArray(len)
         val gap = len / (freqs.size + 1)
         freqs.forEachIndexed { idx, f ->
-            addTone(buf, idx * gap, f, amp, 6.5, 0.25, durationSec * 0.65)
+            addMarimbaNote(buf, idx * gap, f, amp, 5.2, false)
         }
-        return ShortArray(len) { i ->
-            (buf[i].coerceIn(-0.95f, 0.95f) * Short.MAX_VALUE).toInt().toShort()
-        }
-    }
-
-    private fun makeDoubleClick(freq1: Double, freq2: Double): ShortArray {
-        val len = (0.18 * sampleRate).toInt()
-        val buf = FloatArray(len)
-        addPercussionTick(buf, 0, freq1, 0.55f)
-        addPercussionTick(buf, (0.075 * sampleRate).toInt(), freq2, 0.48f)
-        return ShortArray(len) { i ->
-            (buf[i].coerceIn(-0.95f, 0.95f) * Short.MAX_VALUE).toInt().toShort()
-        }
-    }
-
-    private fun makeNoiseBurst(durationSec: Double, amp: Float, rattle: Boolean): ShortArray {
-        val len = (durationSec * sampleRate).toInt()
-        val rng = Random(42)
-        return ShortArray(len) { i ->
-            val p = i.toDouble() / len
-            val pulse = if (rattle) ((sin(p * PI * 14.0) + 1.0) * 0.5) else 1.0
-            val env = exp(-p * 3.0) * pulse
-            ((rng.nextDouble() * 2.0 - 1.0) * env * amp * Short.MAX_VALUE).toInt().toShort()
-        }
+        return ShortArray(len) { i -> (buf[i].coerceIn(-0.95f, 0.95f) * Short.MAX_VALUE).toInt().toShort() }
     }
 }

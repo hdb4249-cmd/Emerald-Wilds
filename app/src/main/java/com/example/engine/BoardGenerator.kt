@@ -3,28 +3,56 @@ package com.example.engine
 import com.example.domain.model.BoardTile
 import com.example.domain.model.ExpeditionSite
 import com.example.domain.model.TileType
-import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
 object BoardGenerator {
-    const val TOTAL_TILES = 60
+    const val TOTAL_TILES = 100
+    const val WORLD_HEIGHT = 4.2f
 
     /**
-     * Generates a balanced 60-tile carved spiral board (0 = Base Camp, 1..59 = Event Tiles, 60 = Temple).
-     * Guarantees no 3 identical Red tiles appear consecutively.
+     * Generates a 101-node vertical scrolling S-curve expedition trail:
+     * - Tile #0: Base Camp (bottom center)
+     * - Tiles #1..#99: 33 Red, 33 Green, 33 Blue — each bound deterministically to a UNIQUE named card!
+     * - Tile #100: Heart of the Emerald Temple (summit center)
+     * Guarantees no 3 consecutive Red tiles appear anywhere on the trail.
      */
     fun generateBoard(site: ExpeditionSite, seed: Long = System.currentTimeMillis()): List<BoardTile> {
         val random = Random(seed)
-        val pool = mutableListOf<TileType>()
-        repeat(site.redBias) { pool.add(TileType.RED) }
-        repeat(site.greenBias) { pool.add(TileType.GREEN) }
-        repeat(site.blueBias) { pool.add(TileType.BLUE) }
-        val remaining = (TOTAL_TILES - 1) - pool.size
-        repeat(remaining.coerceAtLeast(0)) { pool.add(TileType.CAMP) }
 
-        val arranged = arrangeWithoutTripleRed(pool, random)
-        val coords = computeSpiralCoordinates(TOTAL_TILES + 1)
+        val redIds = TileEventRegistry.RED_EVENTS.shuffled(random).map { it.id }.toMutableList()
+        val greenIds = TileEventRegistry.GREEN_EVENTS.shuffled(random).map { it.id }.toMutableList()
+        val blueIds = TileEventRegistry.BLUE_EVENTS.shuffled(random).map { it.id }.toMutableList()
+
+        // Fold site-exclusive Red & Green events cleanly into zone 2–4 slots
+        val siteExclusives = TileEventRegistry.SITE_EXCLUSIVE_EVENTS.filter { it.siteExclusiveId == site.id }
+        siteExclusives.forEach { excl ->
+            when (excl.color) {
+                TileType.RED -> if (redIds.isNotEmpty()) redIds[redIds.lastIndex] = excl.id
+                TileType.GREEN -> if (greenIds.isNotEmpty()) greenIds[greenIds.lastIndex] = excl.id
+                else -> Unit
+            }
+        }
+
+        // Exact 33 Red + 33 Green + 33 Blue = 99 unique tiles
+        val typePool = MutableList(33) { TileType.RED } +
+            MutableList(33) { TileType.GREEN } +
+            MutableList(33) { TileType.BLUE }
+        val arranged = arrangeWithoutTripleRed(typePool.toMutableList(), random)
+
+        // Make sure the very first tile isn't a harsh Red hazard
+        if (arranged.first() == TileType.RED) {
+            val swap = arranged.indexOfFirst { it == TileType.GREEN }.takeIf { it > 0 } ?: 1
+            val tmp = arranged[0]
+            arranged[0] = arranged[swap]
+            arranged[swap] = tmp
+        }
+
+        val coords = computeVerticalSCurveCoordinates(TOTAL_TILES + 1)
+
+        var rCursor = 0
+        var gCursor = 0
+        var bCursor = 0
 
         return (0..TOTAL_TILES).map { index ->
             val type = when (index) {
@@ -32,18 +60,34 @@ object BoardGenerator {
                 TOTAL_TILES -> TileType.TEMPLE
                 else -> arranged[index - 1]
             }
+            val eventId = when (type) {
+                TileType.RED -> redIds[rCursor++ % redIds.size]
+                TileType.GREEN -> greenIds[gCursor++ % greenIds.size]
+                TileType.BLUE -> blueIds[bCursor++ % blueIds.size]
+                TileType.START -> "START_0"
+                TileType.TEMPLE -> "TEMPLE_100"
+                TileType.CAMP -> "CAMP_$index"
+            }
+            val zoneIndex = when {
+                index >= 76 -> 3
+                index >= 51 -> 2
+                index >= 26 -> 1
+                else -> 0
+            }
             val (x, y) = coords[index]
             BoardTile(
                 index = index,
                 type = type,
                 normX = x,
                 normY = y,
-                emblemIndex = (index + random.nextInt(3)) % 3
+                emblemIndex = index % 3,
+                zoneIndex = zoneIndex,
+                assignedEventId = eventId
             )
         }
     }
 
-    private fun arrangeWithoutTripleRed(source: MutableList<TileType>, random: Random): List<TileType> {
+    private fun arrangeWithoutTripleRed(source: MutableList<TileType>, random: Random): MutableList<TileType> {
         source.shuffle(random)
         for (i in 2 until source.size) {
             if (source[i] == TileType.RED && source[i - 1] == TileType.RED && source[i - 2] == TileType.RED) {
@@ -60,36 +104,32 @@ object BoardGenerator {
     }
 
     /**
-     * Generates a clean square-rounded Archimedean spiral in normalized 0..1 space,
-     * starting along the outer bottom edge and converging gracefully into the center temple.
+     * Produces a tall, generously spaced vertical S-curve trail flowing upward from Base Camp (bottom)
+     * across 4 scenic zones to the Golden Temple Summit (top).
+     * normX is in 0.14..0.86, normY is in 0.12..(WORLD_HEIGHT - 0.16).
      */
-    private fun computeSpiralCoordinates(count: Int): List<Pair<Float, Float>> {
+    private fun computeVerticalSCurveCoordinates(count: Int): List<Pair<Float, Float>> {
         val points = mutableListOf<Pair<Float, Float>>()
-        val totalTurns = 2.65f
-        val startRadius = 0.455f
-        val endRadius = 0.145f
-        val startAngle = Math.PI.toFloat() * 0.62f
+        val startY = WORLD_HEIGHT - 0.16f
+        val endY = 0.16f
+        val cycles = 5.5f // graceful sweeping switchbacks across all 4 vertical zones
 
         for (i in 0 until count) {
             val t = i.toFloat() / (count - 1).toFloat()
-            val eased = t * 0.92f + t * t * 0.08f
-            val angle = startAngle + eased * totalTurns * 2f * Math.PI.toFloat()
-            val radius = startRadius + (endRadius - startRadius) * t
-
-            // Blend circle with soft rounded-square contour to match carved wooden tabletop frame
-            val cx = cos(angle)
-            val sy = sin(angle)
-            val maxAbs = maxOf(kotlin.math.abs(cx), kotlin.math.abs(sy)).coerceAtLeast(0.001f)
-            val squareBlend = 0.38f * (1f - t * 0.7f)
-            val rx = cx * (1f - squareBlend) + (cx / maxAbs) * squareBlend
-            val ry = sy * (1f - squareBlend) + (sy / maxAbs) * squareBlend
-
-            val x = (0.5f + rx * radius).coerceIn(0.055f, 0.945f)
-            val y = (0.5f + ry * radius).coerceIn(0.055f, 0.945f)
+            val y = startY + (endY - startY) * t
+            // Smooth sinusoidal S-curve tapering neatly toward Base Camp (#0) and Temple Summit (#100)
+            val edgeTaper = when {
+                t < 0.04f -> t / 0.04f
+                t > 0.96f -> (1f - t) / 0.04f
+                else -> 1f
+            }
+            val wave = sin(t * cycles * 2f * Math.PI.toFloat())
+            val x = (0.50f + wave * 0.34f * edgeTaper).coerceIn(0.14f, 0.86f)
             points.add(x to y)
         }
-        // Center Tile 60 precisely in the Temple heart
-        points[count - 1] = 0.5f to 0.5f
+        // Pin Base Camp (#0) & Heart of the Temple (#100) dead center
+        points[0] = 0.50f to startY
+        points[count - 1] = 0.50f to endY
         return points
     }
 }

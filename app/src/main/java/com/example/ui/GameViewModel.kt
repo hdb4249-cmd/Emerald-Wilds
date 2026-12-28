@@ -83,6 +83,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     private var botJob: Job? = null
     private var vfxClearJob: Job? = null
+    private var popupsClearJob: Job? = null
     private var toastClearJob: Job? = null
 
     init {
@@ -489,7 +490,25 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val resolved = GameEngine.resolveChoiceCard(current, choiceId)
         audio.playSfx(if (resolved.pendingCard?.combos?.isNotEmpty() == true) "combo_trigger" else "card_flip")
         _uiState.update { it.copy(gameState = resolved) }
+        scheduleVfxClear()
         scheduleBotIfNeeded()
+    }
+
+    fun rerollCurrentCard() {
+        val current = _uiState.value.gameState
+        if (current.turnPhase != TurnPhase.RESOLVING_CARD || current.adRerollUsedThisTurn) return
+        val rerolled = GameEngine.rerollPendingCard(current)
+        if (rerolled !== current) {
+            audio.playSfx("unlock_chime")
+            audio.haptic(strong = true)
+            _uiState.update { it.copy(gameState = rerolled) }
+            showToast("Card re-rolled into ${rerolled.pendingCard?.event?.title ?: "a new blessing"}!")
+            scheduleVfxClear()
+        }
+    }
+
+    fun showExternalToast(message: String) {
+        showToast(message)
     }
 
     fun continueFromCard() {
@@ -580,6 +599,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         vfxClearJob = viewModelScope.launch {
             delay(1800L)
             _uiState.update { st -> st.copy(gameState = st.gameState.copy(activeVfx = null)) }
+        }
+        popupsClearJob?.cancel()
+        popupsClearJob = viewModelScope.launch {
+            delay(1600L)
+            _uiState.update { st -> st.copy(gameState = st.gameState.copy(floatingPopups = emptyList())) }
         }
     }
 

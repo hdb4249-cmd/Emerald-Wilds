@@ -1,7 +1,16 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -30,6 +40,7 @@ import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.MonetizationOn
+import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
@@ -39,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,15 +59,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.repository.UserProgress
 import com.example.domain.model.ExpeditionSite
@@ -65,6 +84,7 @@ import com.example.domain.model.PlayerState
 import com.example.domain.model.TacticalActionType
 import com.example.domain.model.TileType
 import com.example.domain.model.TrapType
+import com.example.engine.BoardGenerator
 import com.example.ui.theme.AntiqueGold
 import com.example.ui.theme.BackstabCrimson
 import com.example.ui.theme.BrightGold
@@ -83,7 +103,8 @@ import com.example.ui.theme.SapphireWild
 import com.example.ui.theme.TrapViolet
 
 /**
- * Ornate Event Card & Combo Modal matching UI Reference Snap #2.
+ * Ornate Event Card & Combo Modal with 3D Y-axis flip, gold foil shimmer,
+ * rarity badge, unique card illustration, and optional Watch-Ad Re-Roll button.
  */
 @Composable
 fun EventCardModal(
@@ -91,7 +112,9 @@ fun EventCardModal(
     site: ExpeditionSite,
     isChoiceMode: Boolean,
     isBotTurn: Boolean,
+    adRerollUsed: Boolean = false,
     onSelectChoice: (String) -> Unit,
+    onWatchAdReroll: () -> Unit = {},
     onContinue: () -> Unit
 ) {
     val glowColor = when (pending.event.color) {
@@ -100,12 +123,35 @@ fun EventCardModal(
         TileType.BLUE -> SapphireWild
         else -> AntiqueGold
     }
+    val rarityColor = Color(pending.event.rarity.accentHex)
     val headerLabel = when (pending.event.color) {
         TileType.RED -> "HAZARD CARD"
         TileType.GREEN -> "BOON CARD"
         TileType.BLUE -> "MYSTERY CARD"
         else -> "CAMP EVENT"
     }
+
+    // 3D Y-axis card flip entrance whenever the revealed event changes
+    val flipRotation = remember(pending.event.id) { Animatable(-88f) }
+    LaunchedEffect(pending.event.id) {
+        flipRotation.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+        )
+    }
+
+    // Diagonal gold foil shimmer across card artwork
+    val shimmerTransition = rememberInfiniteTransition(label = "card_foil_${pending.event.id}")
+    val shimmerPos by shimmerTransition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(
+            tween(durationMillis = 2200, easing = LinearEasing),
+            RepeatMode.Restart
+        ),
+        label = "foil_pos"
+    )
+    val density = LocalDensity.current.density
 
     Dialog(
         onDismissRequest = {},
@@ -114,7 +160,12 @@ fun EventCardModal(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 20.dp)
+                .graphicsLayer {
+                    rotationY = flipRotation.value
+                    cameraDistance = 14f * density
+                    alpha = if (flipRotation.value < -84f) 0.1f else 1f
+                },
             contentAlignment = Alignment.Center
         ) {
             CarvedWoodPanel(
@@ -126,19 +177,39 @@ fun EventCardModal(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Header Banner
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(glowColor.copy(alpha = 0.2f))
-                            .border(1.5.dp, glowColor, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                    // Header Banner: Tile # + Type + Rarity Badge
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (pending.event.siteExclusiveId != null) "${site.shortName.uppercase()} • $headerLabel" else headerLabel,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = BrightGold
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(glowColor.copy(alpha = 0.22f))
+                                .border(1.4.dp, glowColor, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "TILE #${pending.tileIndex} • $headerLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BrightGold,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(rarityColor.copy(alpha = 0.2f))
+                                .border(1.2.dp, rarityColor, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = pending.event.rarity.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = rarityColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -153,27 +224,41 @@ fun EventCardModal(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Illustrated Painterly Card Artwork matching Snap #2
-                    val artRes = eventArtworkRes(pending.event.color)
-                    val previewPainter = if (androidx.compose.ui.platform.LocalInspectionMode.current) {
-                        androidx.compose.ui.res.painterResource(artRes)
-                    } else null
+                    // Unique Illustrated Card Artwork with Diagonal Gold Foil Shimmer
+                    val artRes = eventCardArtRes(pending.event)
+                    val previewPainter = if (LocalInspectionMode.current) painterResource(artRes) else null
                     Box(
                         modifier = Modifier
-                            .size(168.dp)
+                            .size(176.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .background(MahoganyDark)
                             .border(2.5.dp, glowColor, RoundedCornerShape(18.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        coil.compose.AsyncImage(
+                        AsyncImage(
                             model = artRes,
-                            contentDescription = headerLabel,
+                            contentDescription = pending.event.title,
                             placeholder = previewPainter,
                             error = previewPainter,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.fillMaxWidth().height(168.dp)
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val startX = size.width * shimmerPos
+                            val bandW = size.width * 0.28f
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        BrightGold.copy(alpha = 0.26f),
+                                        Color.White.copy(alpha = 0.20f),
+                                        Color.Transparent
+                                    ),
+                                    start = Offset(startX - bandW, 0f),
+                                    end = Offset(startX + bandW, size.height)
+                                )
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -276,13 +361,29 @@ fun EventCardModal(
                             color = BrightGold
                         )
                     } else {
-                        JewelActionButton(
-                            text = stringResource(R.string.action_continue),
-                            onClick = onContinue,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("event_continue_button")
-                        )
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            JewelActionButton(
+                                text = stringResource(R.string.action_continue),
+                                onClick = onContinue,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("event_continue_button")
+                            )
+                            if (!adRerollUsed && pending.tileIndex in 1 until BoardGenerator.TOTAL_TILES) {
+                                JewelActionButton(
+                                    text = "RE-ROLL (WATCH AD)",
+                                    isGoldStyle = true,
+                                    leadingIcon = Icons.Rounded.OndemandVideo,
+                                    onClick = onWatchAdReroll,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("event_watch_ad_reroll_button")
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -360,7 +461,7 @@ fun TacticsActionDialog(
     var selectedTrapType by remember { mutableStateOf(TrapType.SNARE_TRAP) }
     val suggestedTile = remember(gameState.players, actor.id) {
         val leader = rivals.maxByOrNull { it.tileIndex }
-        ((leader?.tileIndex ?: actor.tileIndex) + 3).coerceIn(2, 58)
+        ((leader?.tileIndex ?: actor.tileIndex) + 3).coerceIn(2, BoardGenerator.TOTAL_TILES - 2)
     }
     var targetTile by remember { mutableIntStateOf(suggestedTile) }
     val hasCharge = actor.tacticalCharges > 0
@@ -498,7 +599,7 @@ fun TacticsActionDialog(
                             ) { Text("-2", color = ParchmentLight, fontWeight = FontWeight.Bold) }
                             CarvedWoodPanel(
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                modifier = Modifier.clickable { targetTile = (targetTile + 2).coerceAtMost(58) }
+                                modifier = Modifier.clickable { targetTile = (targetTile + 2).coerceAtMost(BoardGenerator.TOTAL_TILES - 2) }
                             ) { Text("+2", color = ParchmentLight, fontWeight = FontWeight.Bold) }
                         }
                     }
@@ -610,8 +711,8 @@ fun HowToPlayDialog(onDismiss: () -> Unit) {
                         Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_close), tint = ParchmentLight)
                     }
                 }
-                GuideBullet("60-Tile Spiral", "Reach Tile #60 (Temple Heart) first with at least 1 Heart.")
-                GuideBullet("Tile Decks", "Red = 25 Hazards · Green = 25 Boons · Blue = 25 Wildcards · Plus unique site events!")
+                GuideBullet("100-Tile S-Curve", "Scroll across 4 lush jungle zones to reach Tile #100 (Heart of the Temple) first with at least 1 Heart.")
+                GuideBullet("99 Unique Cards", "Every tile #1–99 holds its own named card: 33 Red Hazards · 33 Green Boons · 33 Blue Mysteries!")
                 GuideBullet("Pre-Roll Tactics", "Once per turn, spend 1 Charge or Gold to Help, Backstab, Obstruct, or Set Traps.")
                 GuideBullet("Dual Abilities", "Every explorer has a Passive Perk AND a cooldown Active Ability button.")
                 GuideBullet("Combo Engine", "18+ synergies chain Items, Buffs, Weather, and Passives for massive rewards!")

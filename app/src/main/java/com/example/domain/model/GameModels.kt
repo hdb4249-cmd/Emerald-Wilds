@@ -236,12 +236,28 @@ data class PlayerState(
     fun hasItem(type: ItemType): Boolean = inventory.contains(type)
 }
 
+enum class CardRarity(val label: String, val accentHex: Long) {
+    COMMON("COMMON", 0xFFD9C7A3),
+    RARE("RARE", 0xFF4BE8D8),
+    EPIC("EPIC", 0xFFFFD66B),
+    CURSED("CURSED", 0xFFFF5E5B)
+}
+
+data class FloatingPopup(
+    val id: Long = System.nanoTime(),
+    val tileIndex: Int,
+    val text: String,
+    val colorHex: Long
+)
+
 data class BoardTile(
     val index: Int,
     val type: TileType,
     val normX: Float,
     val normY: Float,
-    val emblemIndex: Int = 0
+    val emblemIndex: Int = 0,
+    val zoneIndex: Int = 0,
+    val assignedEventId: String = ""
 )
 
 data class EventChoice(
@@ -301,7 +317,9 @@ data class TileEvent(
     val weatherApplied: GlobalWeather? = null,
     val sfxKey: String = "card_flip",
     val choices: List<EventChoice> = emptyList(),
-    val siteExclusiveId: String? = null
+    val siteExclusiveId: String? = null,
+    val rarity: CardRarity = CardRarity.COMMON,
+    val artResName: String = ""
 )
 
 data class ComboTriggerResult(
@@ -394,9 +412,19 @@ data class GameState(
     val statusBanner: String = "",
     val recentLog: List<String> = emptyList(),
     val activeVfx: ActiveVfx? = null,
+    val floatingPopups: List<FloatingPopup> = emptyList(),
+    val shakeTriggerId: Long = 0L,
+    val adRerollUsedThisTurn: Boolean = false,
     val matchGoldEarnedForBank: Int = 0
 ) {
     val activePlayer: PlayerState? get() = players.getOrNull(activePlayerIndex)
     val maxTileReached: Int get() = players.maxOfOrNull { it.tileIndex } ?: 0
-    val isLateGameIntensity: Boolean get() = maxTileReached >= 40
+    val isLateGameIntensity: Boolean get() = maxTileReached >= 75
+    val currentZoneName: String
+        get() = when {
+            maxTileReached >= 76 -> "Inner Temple Ascent"
+            maxTileReached >= 51 -> "Ancient Mossy Ruins"
+            maxTileReached >= 26 -> "River Gorge & Falls"
+            else -> "Outer Canopy & Camp"
+        }
 }

@@ -27,21 +27,23 @@ import kotlin.random.Random
 class GameEngineUnitTest {
 
     @Test
-    fun registryContainsAll75StandardEventsPlusSiteExclusives() {
-        assertEquals(25, TileEventRegistry.RED_EVENTS.size)
-        assertEquals(25, TileEventRegistry.GREEN_EVENTS.size)
-        assertEquals(25, TileEventRegistry.BLUE_EVENTS.size)
-        assertEquals(75, TileEventRegistry.ALL_STANDARD_EVENTS.size)
+    fun registryContainsAll99StandardEventsPlusSiteExclusives() {
+        assertEquals(33, TileEventRegistry.RED_EVENTS.size)
+        assertEquals(33, TileEventRegistry.GREEN_EVENTS.size)
+        assertEquals(33, TileEventRegistry.BLUE_EVENTS.size)
+        assertEquals(99, TileEventRegistry.ALL_STANDARD_EVENTS.size)
         assertEquals(8, TileEventRegistry.SITE_EXCLUSIVE_EVENTS.size)
     }
 
     @Test
-    fun spiralBoardHas61NodesAndNoTripleRedClustering() {
+    fun verticalBoardHas101NodesUniqueCardsAndNoTripleRedClustering() {
         ExpeditionSites.ALL.forEach { site ->
             val tiles = BoardGenerator.generateBoard(site, seed = 1234L)
-            assertEquals(61, tiles.size)
+            assertEquals(101, tiles.size)
             assertEquals(TileType.START, tiles.first().type)
             assertEquals(TileType.TEMPLE, tiles.last().type)
+            val middleEventIds = tiles.subList(1, tiles.size - 1).map { it.assignedEventId }
+            assertEquals("Expected 99 unique tile events on ${site.name}", 99, middleEventIds.toSet().size)
             for (i in 2 until tiles.size - 1) {
                 val tripleRed = tiles[i].type == TileType.RED &&
                     tiles[i - 1].type == TileType.RED &&
@@ -61,8 +63,8 @@ class GameEngineUnitTest {
             assertTrue(roll.die2 in 1..6)
             assertTrue(roll.totalMove in 2..13)
         }
-        assertEquals(57, GameEngine.computeTargetTile(58, 5, exactRollRequired = true))
-        assertEquals(60, GameEngine.computeTargetTile(58, 5, exactRollRequired = false))
+        assertEquals(97, GameEngine.computeTargetTile(98, 5, exactRollRequired = true))
+        assertEquals(100, GameEngine.computeTargetTile(98, 5, exactRollRequired = false))
     }
 
     @Test
@@ -170,5 +172,30 @@ class GameEngineUnitTest {
         assertEquals(0, wrapped.activePlayerIndex)
         assertEquals(TurnPhase.PRE_ROLL, wrapped.turnPhase)
         assertEquals(2, wrapped.roundNumber)
+    }
+
+    @Test
+    fun rerollPendingCardWorksOncePerTurnAndResetsOnFinishTurn() {
+        val seats = listOf(
+            LobbySeatConfig(0, "Alex", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "Maya", ExplorerType.JUNGLE_BOTANIST, false)
+        )
+        val base = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 99L)
+        val redTile = base.boardTiles.first { it.type == TileType.RED }
+        val landed = GameEngine.resolveTileLanding(
+            base.copy(players = base.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = redTile.index) else p }),
+            random = Random(3)
+        )
+        assertNotNull(landed.pendingCard)
+        val rerolled = GameEngine.rerollPendingCard(landed, random = Random(7))
+        assertTrue(rerolled.adRerollUsedThisTurn)
+        assertTrue(rerolled.pendingCard?.event?.color != TileType.RED)
+
+        // Calling a second time on the same turn is a no-op
+        val secondAttempt = GameEngine.rerollPendingCard(rerolled, random = Random(11))
+        assertEquals(rerolled.pendingCard?.event?.id, secondAttempt.pendingCard?.event?.id)
+
+        val nextTurn = GameEngine.finishTurn(rerolled)
+        assertFalse(nextTurn.adRerollUsedThisTurn)
     }
 }

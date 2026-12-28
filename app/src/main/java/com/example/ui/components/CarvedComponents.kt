@@ -58,6 +58,7 @@ import com.example.domain.model.ActiveVfx
 import com.example.domain.model.AmbientParticleKind
 import com.example.domain.model.ExpeditionSite
 import com.example.domain.model.ExplorerType
+import com.example.domain.model.TileEvent
 import com.example.domain.model.TileType
 import com.example.domain.model.VfxKind
 import com.example.ui.theme.AntiqueGold
@@ -86,12 +87,76 @@ fun explorerPortraitRes(explorer: ExplorerType): Int = when (explorer) {
 }
 
 /**
- * Returns the generated card artwork resource for Red/Green/Blue event cards.
+ * Returns the sculpted miniature wooden/brass tabletop pawn PNG for each explorer.
+ */
+fun explorerPawnRes(explorer: ExplorerType): Int = when (explorer) {
+    ExplorerType.SAFARI_SCOUT -> R.drawable.pawn_scout
+    ExplorerType.JUNGLE_BOTANIST -> R.drawable.pawn_botanist
+    ExplorerType.RELIC_HUNTER -> R.drawable.pawn_hunter
+    ExplorerType.SHADOW_TRACKER -> R.drawable.pawn_tracker
+    ExplorerType.MAPMAKER -> R.drawable.pawn_mapmaker
+    ExplorerType.MYSTIC_GUIDE -> R.drawable.pawn_mystic
+}
+
+/**
+ * Returns the carved stone octagonal medallion PNG for each tile type.
+ */
+fun tileMedallionRes(type: TileType): Int = when (type) {
+    TileType.RED -> R.drawable.tile_red_hazard
+    TileType.GREEN -> R.drawable.tile_green_boon
+    TileType.BLUE -> R.drawable.tile_blue_mystery
+    TileType.START, TileType.CAMP -> R.drawable.tile_camp_neutral
+    TileType.TEMPLE -> R.drawable.tile_temple_100
+}
+
+/**
+ * Returns the seamless vertical zone map slice (0=Canopy/Camp .. 3=Inner Temple Ascent).
+ */
+fun canopyZoneSliceRes(zoneIndex: Int): Int = when (zoneIndex.coerceIn(0, 3)) {
+    0 -> R.drawable.map_canopy_zone_1
+    1 -> R.drawable.map_canopy_zone_2
+    2 -> R.drawable.map_canopy_zone_3
+    else -> R.drawable.map_canopy_zone_4
+}
+
+/**
+ * Returns the generated card artwork resource for Red/Green/Blue event cards (fallback).
  */
 fun eventArtworkRes(type: TileType): Int = when (type) {
     TileType.RED -> R.drawable.img_event_hazard_1798479261260
     TileType.GREEN -> R.drawable.img_event_boon_1798479259306
     else -> R.drawable.img_event_totem_1798479260257
+}
+
+/**
+ * Compile-time resolver for all 24 unique illustrated event cards (21 dedicated + 3 iconic fallbacks).
+ */
+fun eventCardArtRes(event: TileEvent): Int = when (event.artResName) {
+    // Red Hazard Cards
+    "card_r_viper" -> R.drawable.card_r_viper
+    "card_r_quicksand" -> R.drawable.card_r_quicksand
+    "card_r_rhino" -> R.drawable.card_r_rhino
+    "card_r_bridge" -> R.drawable.card_r_bridge
+    "card_r_boulder" -> R.drawable.card_r_boulder
+    "card_r_jaguar" -> R.drawable.card_r_jaguar
+    "card_r_eclipse" -> R.drawable.card_r_eclipse
+    // Green Boon Cards
+    "card_g_spring" -> R.drawable.card_g_spring
+    "card_g_zipline" -> R.drawable.card_g_zipline
+    "card_g_idol" -> R.drawable.card_g_idol
+    "card_g_machete" -> R.drawable.card_g_machete
+    "card_g_elephant" -> R.drawable.card_g_elephant
+    "card_g_compass" -> R.drawable.card_g_compass
+    "card_g_shield" -> R.drawable.card_g_shield
+    // Blue Mystery Cards
+    "card_b_vortex" -> R.drawable.card_b_vortex
+    "card_b_chest" -> R.drawable.card_b_chest
+    "card_b_duel" -> R.drawable.card_b_duel
+    "card_b_shaman" -> R.drawable.card_b_shaman
+    "card_b_drums" -> R.drawable.card_b_drums
+    "card_b_potion" -> R.drawable.card_b_potion
+    "card_b_tablets" -> R.drawable.card_b_tablets
+    else -> eventArtworkRes(event.color)
 }
 
 /**
