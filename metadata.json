@@ -1,0 +1,6 @@
+{
+  "name": "Emerald Wilds",
+  "description": "Pass-and-play jungle adventure board game for 3-6 explorers with dual character abilities, tactical traps, 75 events, 18+ combos, and 4 unlockable biomes with synthesized music.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,220 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.MonetizationOn
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.repository.UserProgress
+import com.example.domain.model.ExpeditionSites
+import com.example.domain.model.GameState
+import com.example.ui.components.BiomeAmbientParticles
+import com.example.ui.components.CarvedWoodPanel
+import com.example.ui.components.ExplorerAvatarBadge
+import com.example.ui.components.JewelActionButton
+import com.example.ui.theme.BrightGold
+import com.example.ui.theme.CarvedBronze
+import com.example.ui.theme.EmeraldGlow
+import com.example.ui.theme.MahoganyDark
+import com.example.ui.theme.ParchmentLight
+import com.example.ui.theme.ParchmentMid
+
+@Composable
+fun VictoryScreen(
+    gameState: GameState,
+    progress: UserProgress,
+    onPlayAgain: () -> Unit,
+    onBackToLobby: () -> Unit
+) {
+    val site = ExpeditionSites.byId(gameState.siteId)
+    val ranked = gameState.players.sortedWith(
+        compareByDescending<com.example.domain.model.PlayerState> { it.id == gameState.winnerId }
+            .thenByDescending { it.tileIndex }
+            .thenByDescending { it.gold }
+    )
+    val winner = ranked.firstOrNull()
+    val comboChamp = gameState.players.maxByOrNull { it.stats.combosTriggered }
+    val trapChamp = gameState.players.maxByOrNull { it.stats.trapsSprung + it.stats.backstabsLanded }
+    val helpChamp = gameState.players.maxByOrNull { it.stats.rivalsHelped }
+    val nextLocked = ExpeditionSites.ALL.firstOrNull { it.id !in progress.unlockedSiteIds }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(site.bgTop, site.bgBottom)))
+    ) {
+        BiomeAmbientParticles(site = site, modifier = Modifier.fillMaxSize(), count = 28)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Rounded.EmojiEvents, contentDescription = "Winner", tint = BrightGold, modifier = Modifier.size(64.dp))
+                Text("EXPEDITION COMPLETE", style = MaterialTheme.typography.labelLarge, color = site.templeGlow)
+                Text(
+                    text = winner?.let { "${it.name} Wins!" } ?: "Victory!",
+                    style = MaterialTheme.typography.displayMedium,
+                    color = BrightGold,
+                    textAlign = TextAlign.Center
+                )
+                winner?.let {
+                    ExplorerAvatarBadge(it.explorer, size = 76.dp, isActive = true)
+                }
+
+                // Banked Gold Reward Box
+                CarvedWoodPanel(
+                    cornerRadius = 16.dp,
+                    borderColor = BrightGold,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("GOLD BANKED", style = MaterialTheme.typography.labelSmall, color = ParchmentMid)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.MonetizationOn, contentDescription = null, tint = BrightGold, modifier = Modifier.size(22.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("+${gameState.matchGoldEarnedForBank} G", style = MaterialTheme.typography.headlineMedium, color = BrightGold)
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("TOTAL BANK", style = MaterialTheme.typography.labelSmall, color = ParchmentMid)
+                            Text("${progress.bankedGold} G", style = MaterialTheme.typography.titleLarge, color = EmeraldGlow)
+                            if (nextLocked != null) {
+                                val rem = (nextLocked.unlockCost - progress.bankedGold).coerceAtLeast(0)
+                                Text(
+                                    text = if (rem == 0) "${nextLocked.shortName} ready!" else "$rem G to ${nextLocked.shortName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BrightGold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Podium Standings
+                CarvedWoodPanel(
+                    cornerRadius = 16.dp,
+                    borderColor = CarvedBronze,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("STANDINGS • ${gameState.roundNumber} ROUNDS", style = MaterialTheme.typography.titleSmall, color = BrightGold)
+                        ranked.forEachIndexed { idx, player ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (idx == 0) BrightGold.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.25f))
+                                    .border(1.dp, if (idx == 0) BrightGold else CarvedBronze.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("#${idx + 1}", style = MaterialTheme.typography.titleSmall, color = if (idx == 0) BrightGold else ParchmentMid)
+                                    ExplorerAvatarBadge(player.explorer, size = 34.dp, isActive = idx == 0)
+                                    Column {
+                                        Text(player.name, style = MaterialTheme.typography.titleMedium, color = ParchmentLight)
+                                        Text("Tile #${player.tileIndex} · ${player.explorer.displayName}", style = MaterialTheme.typography.bodySmall, color = ParchmentMid)
+                                    }
+                                }
+                                Text("${player.gold} G", style = MaterialTheme.typography.labelLarge, color = BrightGold)
+                            }
+                        }
+                    }
+                }
+
+                // Match Awards
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    AwardChip("Combo King", comboChamp?.name ?: "-", "${comboChamp?.stats?.combosTriggered ?: 0}", Modifier.weight(1f))
+                    AwardChip("Trickster", trapChamp?.name ?: "-", "${(trapChamp?.stats?.trapsSprung ?: 0) + (trapChamp?.stats?.backstabsLanded ?: 0)}", Modifier.weight(1f))
+                    AwardChip("Ally", helpChamp?.name ?: "-", "${helpChamp?.stats?.rivalsHelped ?: 0}", Modifier.weight(1f))
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                JewelActionButton(
+                    text = stringResource(R.string.action_back_to_lobby),
+                    isGoldStyle = true,
+                    onClick = onBackToLobby,
+                    modifier = Modifier.weight(1f).height(52.dp).testTag("victory_lobby_button")
+                )
+                JewelActionButton(
+                    text = stringResource(R.string.action_play_again),
+                    leadingIcon = Icons.Rounded.Replay,
+                    onClick = onPlayAgain,
+                    modifier = Modifier.weight(1.2f).height(52.dp).testTag("victory_replay_button")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AwardChip(label: String, playerName: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MahoganyDark.copy(alpha = 0.85f))
+            .border(1.dp, CarvedBronze, RoundedCornerShape(12.dp))
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = BrightGold, modifier = Modifier.size(16.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = ParchmentMid)
+        Text(playerName, style = MaterialTheme.typography.labelMedium, color = ParchmentLight, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(value, style = MaterialTheme.typography.titleSmall, color = EmeraldGlow)
+    }
+}

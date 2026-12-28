@@ -1,0 +1,494 @@
+package com.example.ui.components
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Forest
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.Pets
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.domain.model.ActiveVfx
+import com.example.domain.model.AmbientParticleKind
+import com.example.domain.model.ExpeditionSite
+import com.example.domain.model.ExplorerType
+import com.example.domain.model.TileType
+import com.example.domain.model.VfxKind
+import com.example.ui.theme.AntiqueGold
+import com.example.ui.theme.BrightGold
+import com.example.ui.theme.CarvedBronze
+import com.example.ui.theme.EmeraldDeep
+import com.example.ui.theme.EmeraldGlow
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.MahoganyDark
+import com.example.ui.theme.MahoganyLight
+import com.example.ui.theme.MahoganyMid
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
+
+/**
+ * Returns the generated painterly portrait resource for each explorer.
+ */
+fun explorerPortraitRes(explorer: ExplorerType): Int = when (explorer) {
+    ExplorerType.SAFARI_SCOUT -> R.drawable.img_char_scout_1798479240618
+    ExplorerType.JUNGLE_BOTANIST -> R.drawable.img_char_botanist_1798479239751
+    ExplorerType.RELIC_HUNTER -> R.drawable.img_char_hunter_1798479240322
+    ExplorerType.SHADOW_TRACKER -> R.drawable.img_char_tracker_1798479240548
+    ExplorerType.MAPMAKER -> R.drawable.img_char_mapmaker_1798479243181
+    ExplorerType.MYSTIC_GUIDE -> R.drawable.img_char_mystic_1798479241695
+}
+
+/**
+ * Returns the generated card artwork resource for Red/Green/Blue event cards.
+ */
+fun eventArtworkRes(type: TileType): Int = when (type) {
+    TileType.RED -> R.drawable.img_event_hazard_1798479261260
+    TileType.GREEN -> R.drawable.img_event_boon_1798479259306
+    else -> R.drawable.img_event_totem_1798479260257
+}
+
+/**
+ * Returns the generated top-down painted board backdrop artwork for each expedition site.
+ */
+fun siteBoardArtRes(siteId: String): Int = when (siteId) {
+    "sunken_ruins" -> R.drawable.img_board_ruins_1798479705169
+    "volcanic_cavern" -> R.drawable.img_board_volcano_1798479705690
+    "mystic_swamp" -> R.drawable.img_board_swamp_1798479706642
+    else -> R.drawable.img_board_emerald_1798479702586
+}
+
+/**
+ * Carved mahogany & bronze surface matching the tabletop adventure art direction.
+ */
+@Composable
+fun CarvedWoodPanel(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 14.dp,
+    borderColor: Color = CarvedBronze,
+    contentPadding: PaddingValues = PaddingValues(12.dp),
+    content: @Composable BoxScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .shadow(8.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(MahoganyLight, MahoganyMid, MahoganyDark)
+                )
+            )
+            .border(1.5.dp, borderColor, shape)
+            .padding(contentPadding),
+        content = content
+    )
+}
+
+/**
+ * Signature beveled emerald-and-gold CTA button used for ROLL DICE and START EXPEDITION.
+ */
+@Composable
+fun JewelActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isGoldStyle: Boolean = false,
+    leadingIcon: ImageVector? = null
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val bgBrush = if (!enabled) {
+        Brush.verticalGradient(listOf(Color(0xFF4A4A46), Color(0xFF2D2D2A)))
+    } else if (isGoldStyle) {
+        Brush.verticalGradient(listOf(BrightGold, AntiqueGold, Color(0xFFAE7920)))
+    } else {
+        Brush.verticalGradient(listOf(EmeraldGlow, EmeraldPrimary, EmeraldDeep))
+    }
+    val borderColor = if (!enabled) Color(0xFF6B6B66) else if (isGoldStyle) Color(0xFFFFF0B8) else BrightGold
+    val textColor = if (!enabled) Color(0xFFB5B2A8) else if (isGoldStyle) MahoganyDark else Color.White
+
+    Box(
+        modifier = modifier
+            .shadow(if (enabled) 10.dp else 2.dp, shape)
+            .clip(shape)
+            .background(bgBrush)
+            .border(2.dp, borderColor, shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = textColor,
+                    modifier = Modifier.size(20.dp).padding(end = 4.dp)
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                color = textColor,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+fun explorerIcon(explorer: ExplorerType): ImageVector = when (explorer) {
+    ExplorerType.SAFARI_SCOUT -> Icons.Rounded.Explore
+    ExplorerType.JUNGLE_BOTANIST -> Icons.Rounded.Forest
+    ExplorerType.RELIC_HUNTER -> Icons.Rounded.LocalFireDepartment
+    ExplorerType.SHADOW_TRACKER -> Icons.Rounded.Pets
+    ExplorerType.MAPMAKER -> Icons.Rounded.Map
+    ExplorerType.MYSTIC_GUIDE -> Icons.Rounded.AutoAwesome
+}
+
+/**
+ * Animated illustrated explorer portrait medallion with breathing scale,
+ * subtle float bobbing, and glowing ring halo when active.
+ */
+@Composable
+fun ExplorerAvatarBadge(
+    explorer: ExplorerType,
+    size: Dp = 44.dp,
+    isActive: Boolean = false,
+    badgeLabel: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val infinite = rememberInfiniteTransition(label = "avatar_${explorer.id}")
+    val breathe by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = if (isActive) 1.07f else 1.02f,
+        animationSpec = infiniteRepeatable(
+            tween(if (isActive) 1150 else 2200, easing = FastOutSlowInEasing),
+            RepeatMode.Reverse
+        ),
+        label = "breathe"
+    )
+    val glowAlpha by infinite.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(1300), RepeatMode.Reverse),
+        label = "glow_alpha"
+    )
+
+    val portraitRes = explorerPortraitRes(explorer)
+    val previewPainter = if (LocalInspectionMode.current) painterResource(portraitRes) else null
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        if (isActive) {
+            Box(
+                modifier = Modifier
+                    .size(size + 8.dp)
+                    .graphicsLayer {
+                        scaleX = breathe * 1.04f
+                        scaleY = breathe * 1.04f
+                    }
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(BrightGold.copy(alpha = glowAlpha * 0.55f), Color.Transparent)
+                        )
+                    )
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer {
+                    scaleX = breathe
+                    scaleY = breathe
+                }
+                .shadow(
+                    elevation = if (isActive) 10.dp else 3.dp,
+                    shape = CircleShape,
+                    ambientColor = explorer.accentColor,
+                    spotColor = explorer.accentColor
+                )
+                .clip(CircleShape)
+                .background(explorer.secondaryColor)
+                .border(
+                    width = if (isActive) 2.5.dp else 1.6.dp,
+                    color = if (isActive) BrightGold else explorer.accentColor,
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = portraitRes,
+                contentDescription = explorer.displayName,
+                placeholder = previewPainter,
+                error = previewPainter,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (badgeLabel != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (isActive) BrightGold else MahoganyDark)
+                    .border(1.dp, if (isActive) MahoganyDark else CarvedBronze, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = badgeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isActive) MahoganyDark else BrightGold
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Full-screen kinetic VFX burst overlay fired on Backstab, Help, Obstruct,
+ * Trap Snap, Active Ability, Combo Trigger, and Gold Gains!
+ */
+@Composable
+fun VfxBurstOverlay(
+    vfx: ActiveVfx?,
+    modifier: Modifier = Modifier
+) {
+    if (vfx == null) return
+    val infinite = rememberInfiniteTransition(label = "vfx_${vfx.id}")
+    val progress by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), RepeatMode.Restart),
+        label = "vfx_prog"
+    )
+    val accent = Color(vfx.accentHex)
+    val sparks = remember(vfx.id) {
+        val rng = Random(vfx.id)
+        List(22) {
+            floatArrayOf(
+                rng.nextFloat() * 6.283f, // angle
+                rng.nextFloat() * 0.42f + 0.14f, // distance fraction
+                rng.nextFloat() * 5f + 3f // radius
+            )
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val maxR = size.minDimension * 0.48f
+        val alpha = (1f - progress * 0.85f).coerceIn(0f, 1f)
+
+        // Expanding energy shockwave rings
+        drawCircle(
+            color = accent.copy(alpha = alpha * 0.65f),
+            radius = maxR * (0.2f + progress * 0.8f),
+            center = Offset(cx, cy),
+            style = Stroke(width = (10f * (1f - progress)).coerceAtLeast(2f))
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = alpha * 0.45f),
+            radius = maxR * (0.12f + progress * 0.62f),
+            center = Offset(cx, cy),
+            style = Stroke(width = 4f)
+        )
+
+        // Signature geometry per VFX type
+        when (vfx.kind) {
+            VfxKind.BACKSTAB -> {
+                val len = maxR * 0.88f
+                val slide = (progress - 0.5f) * 60f
+                drawLine(
+                    color = accent.copy(alpha = alpha),
+                    start = Offset(cx - len + slide, cy - len * 0.6f),
+                    end = Offset(cx + len + slide, cy + len * 0.6f),
+                    strokeWidth = 14f * (1f - progress * 0.5f),
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = alpha * 0.9f),
+                    start = Offset(cx - len * 0.85f + slide, cy - len * 0.5f),
+                    end = Offset(cx + len * 0.85f + slide, cy + len * 0.5f),
+                    strokeWidth = 5f,
+                    cap = StrokeCap.Round
+                )
+            }
+            VfxKind.TRAP_SNAP -> {
+                val spikes = 10
+                for (i in 0 until spikes) {
+                    val a = i * (6.283f / spikes) + progress * 0.5f
+                    val inner = maxR * 0.22f
+                    val outer = maxR * (0.55f + (i % 2) * 0.16f)
+                    drawLine(
+                        color = accent.copy(alpha = alpha),
+                        start = Offset(cx + cos(a) * inner, cy + sin(a) * inner),
+                        end = Offset(cx + cos(a) * outer, cy + sin(a) * outer),
+                        strokeWidth = 6f,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+            VfxKind.COMBO, VfxKind.ABILITY, VfxKind.HELP, VfxKind.HEAL -> {
+                val rays = 12
+                for (i in 0 until rays) {
+                    val a = i * (6.283f / rays) + progress * 0.9f
+                    val r1 = maxR * 0.15f
+                    val r2 = maxR * (0.45f + progress * 0.42f)
+                    drawLine(
+                        color = accent.copy(alpha = alpha * 0.72f),
+                        start = Offset(cx + cos(a) * r1, cy + sin(a) * r1),
+                        end = Offset(cx + cos(a) * r2, cy + sin(a) * r2),
+                        strokeWidth = 4.5f,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+            else -> Unit
+        }
+
+        // Radial spark burst particles
+        sparks.forEach { sp ->
+            val angle = sp[0]
+            val dist = sp[1] * maxR * (0.3f + progress * 1.1f)
+            val px = cx + cos(angle) * dist
+            val py = cy + sin(angle) * dist
+            drawCircle(
+                color = accent.copy(alpha = alpha),
+                radius = sp[2] * (1f - progress * 0.45f),
+                center = Offset(px, py)
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = alpha * 0.85f),
+                radius = sp[2] * 0.45f,
+                center = Offset(px, py)
+            )
+        }
+    }
+}
+
+/**
+ * Ambient drifting particles themed uniquely per expedition site (fireflies, mist drops, embers, spores).
+ */
+@Composable
+fun BiomeAmbientParticles(
+    site: ExpeditionSite,
+    modifier: Modifier = Modifier,
+    count: Int = 22
+) {
+    val seeds = remember(site.id) {
+        val rng = Random(site.id.hashCode())
+        List(count) {
+            floatArrayOf(
+                rng.nextFloat(),
+                rng.nextFloat(),
+                rng.nextFloat() * 0.8f + 0.4f,
+                rng.nextFloat() * 6.28f,
+                rng.nextFloat() * 4.0f + 2.2f
+            )
+        }
+    }
+    val infinite = rememberInfiniteTransition(label = "biome_particles")
+    val phase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(8500, easing = LinearEasing), RepeatMode.Restart),
+        label = "particle_phase"
+    )
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        seeds.forEach { s ->
+            val bx = s[0]
+            val by = s[1]
+            val spd = s[2]
+            val offsetPhase = s[3]
+            val rad = s[4]
+
+            val t = (phase * spd + offsetPhase / 6.28f) % 1f
+            val px: Float
+            val py: Float
+            when (site.particleKind) {
+                AmbientParticleKind.FIREFLY -> {
+                    px = ((bx + sin(t * 6.28f) * 0.055f) * w).coerceIn(0f, w)
+                    py = ((by + cos(t * 6.28f) * 0.045f) * h).coerceIn(0f, h)
+                }
+                AmbientParticleKind.EMBER -> {
+                    px = ((bx + sin(t * 9.0f) * 0.032f) * w).coerceIn(0f, w)
+                    py = ((1f - (by + t) % 1f) * h)
+                }
+                AmbientParticleKind.MIST_DROP -> {
+                    px = ((bx + t * 0.08f) % 1f) * w
+                    py = ((by + t * 0.25f) % 1f) * h
+                }
+                AmbientParticleKind.SPORE -> {
+                    px = ((bx + sin(t * 6.28f) * 0.065f) * w).coerceIn(0f, w)
+                    py = ((1f - (by + t * 0.45f) % 1f) * h)
+                }
+            }
+            val pulse = ((sin(t * 6.28f * 2f) + 1f) * 0.5f)
+            drawCircle(
+                color = site.particleColor.copy(alpha = 0.24f + pulse * 0.48f),
+                radius = rad * (1f + pulse * 0.65f),
+                center = Offset(px, py)
+            )
+            drawCircle(
+                color = site.particleColor.copy(alpha = 0.55f + pulse * 0.4f),
+                radius = rad * 0.5f,
+                center = Offset(px, py)
+            )
+        }
+    }
+}

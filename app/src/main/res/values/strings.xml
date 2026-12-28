@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Emerald Wilds</string>
+    <string name="title_tagline">Jungle Adventure Board Game</string>
+    <string name="action_play_expedition">PLAY EXPEDITION</string>
+    <string name="action_sites">EXPEDITION SITES</string>
+    <string name="action_how_to_play">HOW TO PLAY</string>
+    <string name="action_settings">SETTINGS</string>
+    <string name="action_start_expedition">START EXPEDITION</string>
+    <string name="action_roll_dice">ROLL DICE</string>
+    <string name="action_continue">CONTINUE</string>
+    <string name="action_play_again">PLAY AGAIN</string>
+    <string name="action_back_to_lobby">LOBBY</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_menu">Open match menu</string>
+    <string name="cd_cards">Open deck and rules</string>
+    <string name="cd_close">Close dialog</string>
+    <string name="cd_zoom_reset">Center board on active explorer</string>
+    <string name="cd_sound_toggle">Toggle sound</string>
+</resources>
