@@ -14,21 +14,23 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,9 +38,9 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.HeartBroken
 import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.Security
@@ -71,13 +73,16 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.repository.UserProgress
 import com.example.domain.model.ExpeditionSite
+import com.example.domain.model.GameSpeed
 import com.example.domain.model.GameState
 import com.example.domain.model.PendingCardState
 import com.example.domain.model.PlayerState
@@ -93,7 +98,6 @@ import com.example.ui.theme.EmeraldGlow
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.HelpEmerald
 import com.example.ui.theme.MahoganyDark
-import com.example.ui.theme.MahoganyMid
 import com.example.ui.theme.ObstructSlate
 import com.example.ui.theme.ParchmentInk
 import com.example.ui.theme.ParchmentLight
@@ -104,7 +108,8 @@ import com.example.ui.theme.TrapViolet
 
 /**
  * Ornate Event Card & Combo Modal with 3D Y-axis flip, gold foil shimmer,
- * rarity badge, unique card illustration, and optional Watch-Ad Re-Roll button.
+ * rarity badge, unique card illustration, scrollable body, negative/positive outcome coloring,
+ * highlighted bot choice preview, and optional Watch-Ad Re-Roll button.
  */
 @Composable
 fun EventCardModal(
@@ -131,7 +136,6 @@ fun EventCardModal(
         else -> "CAMP EVENT"
     }
 
-    // 3D Y-axis card flip entrance whenever the revealed event changes
     val flipRotation = remember(pending.event.id) { Animatable(-88f) }
     LaunchedEffect(pending.event.id) {
         flipRotation.animateTo(
@@ -140,7 +144,6 @@ fun EventCardModal(
         )
     }
 
-    // Diagonal gold foil shimmer across card artwork
     val shimmerTransition = rememberInfiniteTransition(label = "card_foil_${pending.event.id}")
     val shimmerPos by shimmerTransition.animateFloat(
         initialValue = -0.6f,
@@ -160,7 +163,7 @@ fun EventCardModal(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 18.dp, vertical = 16.dp)
                 .graphicsLayer {
                     rotationY = flipRotation.value
                     cameraDistance = 14f * density
@@ -174,10 +177,12 @@ fun EventCardModal(
                 borderColor = glowColor
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 640.dp)
+                        .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Header Banner: Tile # + Type + Rarity Badge
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -214,7 +219,6 @@ fun EventCardModal(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Title Ribbon
                     Text(
                         text = pending.event.title,
                         style = MaterialTheme.typography.headlineMedium,
@@ -222,14 +226,13 @@ fun EventCardModal(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // Unique Illustrated Card Artwork with Diagonal Gold Foil Shimmer
                     val artRes = eventCardArtRes(pending.event)
                     val previewPainter = if (LocalInspectionMode.current) painterResource(artRes) else null
                     Box(
                         modifier = Modifier
-                            .size(176.dp)
+                            .size(164.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .background(MahoganyDark)
                             .border(2.5.dp, glowColor, RoundedCornerShape(18.dp)),
@@ -261,16 +264,17 @@ fun EventCardModal(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // Antique Parchment Effect Box
+                    // Antique Parchment Effect Box with semantic gain/loss summary color
+                    val outcomeColor = if (pending.outcomeIsNegative) Color(0xFFA61C1C) else Color(0xFF165734)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(Brush.verticalGradient(listOf(ParchmentLight, ParchmentMid)))
                             .border(1.5.dp, CarvedBronze, RoundedCornerShape(14.dp))
-                            .padding(14.dp)
+                            .padding(12.dp)
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                             Text(
@@ -282,18 +286,25 @@ fun EventCardModal(
                             )
                             if (!isChoiceMode && pending.resolvedSummary != pending.event.description) {
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = pending.resolvedSummary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Color(0xFF1D4E34),
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(outcomeColor.copy(alpha = 0.12f))
+                                        .border(1.dp, outcomeColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = pending.resolvedSummary,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = outcomeColor,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // Glowing Combo Trigger Banner
                     AnimatedVisibility(visible = pending.combos.isNotEmpty(), enter = scaleIn()) {
                         Column(
                             modifier = Modifier
@@ -319,7 +330,7 @@ fun EventCardModal(
                                         imageVector = Icons.Rounded.AutoAwesome,
                                         contentDescription = null,
                                         tint = BrightGold,
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier.size(22.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column {
@@ -339,7 +350,7 @@ fun EventCardModal(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     if (isChoiceMode && !isBotTurn) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -355,9 +366,57 @@ fun EventCardModal(
                             }
                         }
                     } else if (isBotTurn) {
+                        if (isChoiceMode) {
+                            // Visually show choices and highlight the one the bot picks!
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                pending.event.choices.forEach { choice ->
+                                    val chosen = pending.botSelectedChoiceId == choice.id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (chosen) BrightGold.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.28f))
+                                            .border(
+                                                width = if (chosen) 2.dp else 1.dp,
+                                                color = if (chosen) BrightGold else CarvedBronze.copy(alpha = 0.5f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = choice.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (chosen) BrightGold else ParchmentLight
+                                            )
+                                            Text(
+                                                text = choice.subLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = ParchmentMid
+                                            )
+                                        }
+                                        if (chosen) {
+                                            Text(
+                                                text = "CHOSEN",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EmeraldGlow,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
                         Text(
-                            text = if (isChoiceMode) "AI Explorer choosing fate..." else "Advancing turn...",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = when {
+                                isChoiceMode && pending.botSelectedChoiceId != null -> "Bot locked in choice..."
+                                isChoiceMode -> "Bot Explorer weighing choices..."
+                                else -> "Reading card..."
+                            },
+                            style = MaterialTheme.typography.labelMedium,
                             color = BrightGold
                         )
                     } else {
@@ -447,6 +506,7 @@ fun PassDeviceModal(
 
 /**
  * Pre-Roll Tactical Action Sheet: Help / Backstab / Obstruct / Set Trap using Charges or Gold!
+ * Filters out eliminated players and scrolls cleanly when 4–5 rivals are active.
  */
 @Composable
 fun TacticsActionDialog(
@@ -455,9 +515,9 @@ fun TacticsActionDialog(
     onDismiss: () -> Unit
 ) {
     val actor = gameState.activePlayer ?: return
-    val rivals = gameState.players.filter { it.id != actor.id }
+    val rivals = gameState.players.filter { it.id != actor.id && !it.isEliminated }
     var selectedAction by remember { mutableStateOf(TacticalActionType.SET_TRAP) }
-    var selectedRivalId by remember { mutableStateOf(rivals.maxByOrNull { it.tileIndex }?.id) }
+    var selectedRivalId by remember(rivals) { mutableStateOf(rivals.maxByOrNull { it.tileIndex }?.id) }
     var selectedTrapType by remember { mutableStateOf(TrapType.SNARE_TRAP) }
     val suggestedTile = remember(gameState.players, actor.id) {
         val leader = rivals.maxByOrNull { it.tileIndex }
@@ -495,7 +555,6 @@ fun TacticsActionDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // 4 Action Pills
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     TacticalActionType.entries.forEach { action ->
                         val active = selectedAction == action
@@ -534,33 +593,41 @@ fun TacticsActionDialog(
                 Text(selectedAction.summary, style = MaterialTheme.typography.bodyMedium, color = ParchmentLight)
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Rival selector for Help / Backstab / Obstruct
                 if (selectedAction != TacticalActionType.SET_TRAP) {
-                    Text("CHOOSE EXPLORER", style = MaterialTheme.typography.labelMedium, color = BrightGold)
+                    Text("CHOOSE ACTIVE EXPLORER", style = MaterialTheme.typography.labelMedium, color = BrightGold)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        rivals.forEach { rival ->
-                            val picked = selectedRivalId == rival.id
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (picked) rival.explorer.accentColor.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.25f))
-                                    .border(if (picked) 2.dp else 1.dp, if (picked) BrightGold else CarvedBronze, RoundedCornerShape(10.dp))
-                                    .clickable { selectedRivalId = rival.id }
-                                    .padding(6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                ExplorerAvatarBadge(rival.explorer, size = 32.dp, isActive = picked)
-                                Text(rival.name, style = MaterialTheme.typography.labelSmall, color = ParchmentLight, maxLines = 1)
-                                Text("#${rival.tileIndex} · ${rival.gold}G", style = MaterialTheme.typography.labelSmall, color = ParchmentMid)
+                    if (rivals.isEmpty()) {
+                        Text("No active rivals left!", style = MaterialTheme.typography.bodySmall, color = ParchmentMid)
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            rivals.forEach { rival ->
+                                val picked = selectedRivalId == rival.id
+                                Column(
+                                    modifier = Modifier
+                                        .width(82.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (picked) rival.explorer.accentColor.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.25f))
+                                        .border(if (picked) 2.dp else 1.dp, if (picked) BrightGold else CarvedBronze, RoundedCornerShape(10.dp))
+                                        .clickable { selectedRivalId = rival.id }
+                                        .padding(6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    ExplorerAvatarBadge(rival.explorer, size = 34.dp, isActive = picked)
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(rival.name, style = MaterialTheme.typography.labelSmall, color = ParchmentLight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("#${rival.tileIndex} · ${rival.gold}G", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = ParchmentMid, maxLines = 1)
+                                }
                             }
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                 }
 
-                // Trap Type & Tile Picker
                 if (selectedAction == TacticalActionType.SET_TRAP || selectedAction == TacticalActionType.OBSTRUCT) {
                     if (selectedAction == TacticalActionType.SET_TRAP) {
                         Text("TRAP TYPE", style = MaterialTheme.typography.labelMedium, color = BrightGold)
@@ -594,11 +661,11 @@ fun TacticsActionDialog(
                         Text("TARGET TILE: #$targetTile", style = MaterialTheme.typography.labelMedium, color = BrightGold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CarvedWoodPanel(
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 modifier = Modifier.clickable { targetTile = (targetTile - 2).coerceAtLeast(2) }
                             ) { Text("-2", color = ParchmentLight, fontWeight = FontWeight.Bold) }
                             CarvedWoodPanel(
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 modifier = Modifier.clickable { targetTile = (targetTile + 2).coerceAtMost(BoardGenerator.TOTAL_TILES - 2) }
                             ) { Text("+2", color = ParchmentLight, fontWeight = FontWeight.Bold) }
                         }
@@ -607,10 +674,12 @@ fun TacticsActionDialog(
                 }
 
                 val canAfford = hasCharge || actor.gold >= selectedAction.goldCost
+                val needsRival = selectedAction != TacticalActionType.SET_TRAP
+                val hasValidTarget = !needsRival || selectedRivalId != null
                 JewelActionButton(
                     text = if (hasCharge) "USE ${selectedAction.title.uppercase()} (1 CHARGE)"
                     else "USE ${selectedAction.title.uppercase()} (${selectedAction.goldCost}G)",
-                    enabled = canAfford && !actor.preRollActionUsed,
+                    enabled = canAfford && !actor.preRollActionUsed && hasValidTarget,
                     isGoldStyle = selectedAction == TacticalActionType.BACKSTAB,
                     onClick = {
                         onExecute(selectedAction, selectedRivalId, targetTile, selectedTrapType, hasCharge)
@@ -627,20 +696,153 @@ fun TacticsActionDialog(
 @Composable
 fun EliminationModal(
     message: String,
+    isBotTurn: Boolean = false,
     onContinue: () -> Unit
 ) {
     Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
         CarvedWoodPanel(cornerRadius = 20.dp, borderColor = RubyHazard, modifier = Modifier.fillMaxWidth()) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Rounded.Favorite, contentDescription = null, tint = RubyHazard, modifier = Modifier.size(44.dp))
+                Icon(Icons.Rounded.HeartBroken, contentDescription = null, tint = RubyHazard, modifier = Modifier.size(48.dp))
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("KNOCKED OUT!", style = MaterialTheme.typography.headlineMedium, color = BrightGold)
+                Text("ELIMINATED!", style = MaterialTheme.typography.headlineMedium, color = BrightGold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(message, style = MaterialTheme.typography.bodyLarge, color = ParchmentLight, textAlign = TextAlign.Center)
                 Spacer(modifier = Modifier.height(14.dp))
-                JewelActionButton(text = "RESPAWN & CONTINUE", onClick = onContinue, modifier = Modifier.fillMaxWidth())
+                if (isBotTurn) {
+                    Text(
+                        text = "Advancing expedition...",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = BrightGold
+                    )
+                } else {
+                    JewelActionButton(
+                        text = "CONTINUE",
+                        onClick = onContinue,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("elimination_continue_button")
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+fun PlayerInspectDialog(
+    player: PlayerState,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        CarvedWoodPanel(cornerRadius = 20.dp, borderColor = player.explorer.accentColor, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ExplorerAvatarBadge(player.explorer, size = 48.dp, isActive = !player.isEliminated)
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(player.name, style = MaterialTheme.typography.titleLarge, color = BrightGold)
+                                if (player.isBot) {
+                                    Text(
+                                        text = player.botDifficulty.label.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MahoganyDark,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(BrightGold)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${player.explorer.displayName} • ${if (player.isEliminated) "ELIMINATED" else "Tile #${player.tileIndex}"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (player.isEliminated) RubyHazard else EmeraldGlow
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_close), tint = ParchmentLight)
+                    }
+                }
+
+                // Vitals Row
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    StatMiniPill("HEARTS", "${player.hearts}/${player.maxHearts}", RubyHazard, Modifier.weight(1f))
+                    StatMiniPill("GOLD", "${player.gold}G", BrightGold, Modifier.weight(1f))
+                    StatMiniPill("CHARGES", "${player.tacticalCharges}/2", TrapViolet, Modifier.weight(1f))
+                }
+
+                // Abilities
+                GuideBullet("Passive: ${player.explorer.passiveName}", player.explorer.passiveDesc)
+                val cdText = if (player.activeCooldown > 0) " (Cooldown: ${player.activeCooldown}T)" else " (READY)"
+                GuideBullet("Active: ${player.explorer.activeName}$cdText", player.explorer.activeDesc)
+
+                // Inventory Gear
+                Text("RELICS & GEAR (${player.inventory.size}/3)", style = MaterialTheme.typography.labelMedium, color = BrightGold)
+                if (player.inventory.isEmpty()) {
+                    Text("No gear carried yet.", style = MaterialTheme.typography.bodySmall, color = ParchmentMid)
+                } else {
+                    player.inventory.forEach { item ->
+                        GuideBullet(item.displayName, item.shortDesc)
+                    }
+                }
+
+                // Active Statuses
+                if (player.statuses.isNotEmpty()) {
+                    Text("ACTIVE STATUSES", style = MaterialTheme.typography.labelMedium, color = BrightGold)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        player.statuses.forEach { st ->
+                            val c = if (st.type.isBuff) EmeraldGlow else RubyHazard
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.copy(alpha = 0.14f))
+                                    .border(1.dp, c.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(st.type.displayName, style = MaterialTheme.typography.labelMedium, color = c)
+                                Text("${st.turnsRemaining}T left", style = MaterialTheme.typography.labelSmall, color = ParchmentLight)
+                            }
+                        }
+                    }
+                }
+
+                // Match Stats
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    StatMiniPill("COMBOS", "${player.stats.combosTriggered}", BrightGold, Modifier.weight(1f))
+                    StatMiniPill("TRAPS", "${player.stats.trapsSprung}", TrapViolet, Modifier.weight(1f))
+                    StatMiniPill("STABS", "${player.stats.backstabsLanded}", RubyHazard, Modifier.weight(1f))
+                    StatMiniPill("HELPS", "${player.stats.rivalsHelped}", EmeraldGlow, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatMiniPill(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(Color.Black.copy(alpha = 0.28f))
+            .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(label, fontSize = 8.sp, color = ParchmentMid, fontWeight = FontWeight.Bold)
+        Text(value, style = MaterialTheme.typography.titleSmall, color = color)
     }
 }
 
@@ -648,10 +850,12 @@ fun EliminationModal(
 fun SettingsDialog(
     progress: UserProgress,
     exactRoll: Boolean,
+    gameSpeed: GameSpeed = GameSpeed.NORMAL,
     onToggleMusic: (Boolean) -> Unit,
     onToggleSfx: (Boolean) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
     onToggleExactRoll: () -> Unit,
+    onSelectSpeed: (GameSpeed) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -671,6 +875,45 @@ fun SettingsDialog(
                 SettingRow("Sound Effects", progress.sfxEnabled, onToggleSfx)
                 SettingRow("Haptic Feedback", progress.hapticsEnabled, onToggleHaptics)
                 SettingRow("Exact Roll to Win", exactRoll) { onToggleExactRoll() }
+
+                // Bot & Piece Pacing Speed Selector
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Game & Bot Speed", style = MaterialTheme.typography.bodyLarge, color = ParchmentLight)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        GameSpeed.entries.forEach { sp ->
+                            val selected = sp == gameSpeed
+                            val desc = when (sp) {
+                                GameSpeed.NORMAL -> "1x Normal"
+                                GameSpeed.BRISK -> "1.5x Brisk"
+                                GameSpeed.FAST -> "2x Fast"
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) EmeraldPrimary else Color.Black.copy(alpha = 0.35f))
+                                    .border(1.dp, if (selected) BrightGold else CarvedBronze.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .clickable { onSelectSpeed(sp) }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Color.White else ParchmentMid,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -711,12 +954,13 @@ fun HowToPlayDialog(onDismiss: () -> Unit) {
                         Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_close), tint = ParchmentLight)
                     }
                 }
-                GuideBullet("100-Tile S-Curve", "Scroll across 4 lush jungle zones to reach Tile #100 (Heart of the Temple) first with at least 1 Heart.")
+                GuideBullet("100-Tile S-Curve", "Scroll across 4 lush jungle zones to reach Tile #100 (Heart of the Temple) first — or be the last explorer standing!")
+                GuideBullet("Permanent Elimination", "If an explorer drops to 0 Hearts, they are permanently eliminated and their turns are skipped. Last survivor wins!")
                 GuideBullet("99 Unique Cards", "Every tile #1–99 holds its own named card: 33 Red Hazards · 33 Green Boons · 33 Blue Mysteries!")
-                GuideBullet("Pre-Roll Tactics", "Once per turn, spend 1 Charge or Gold to Help, Backstab, Obstruct, or Set Traps.")
+                GuideBullet("Pre-Roll Tactics", "Once per turn, spend 1 Charge or Gold to Help, Backstab, Obstruct, or Set Traps. Charges refresh every 4 rounds!")
                 GuideBullet("Dual Abilities", "Every explorer has a Passive Perk AND a cooldown Active Ability button.")
-                GuideBullet("Combo Engine", "18+ synergies chain Items, Buffs, Weather, and Passives for massive rewards!")
-                GuideBullet("Site Unlocks", "Bank earned Gold to unlock Sunken Ruins, Volcanic Cavern, and Mystic Swamp — each with unique music, visuals, punishments & rewards.")
+                GuideBullet("Combo Engine", "19 synergies chain Items, Buffs, Weather, and Passives for massive rewards!")
+                GuideBullet("Game Speed", "Tap the speed chip (1x / 1.5x / 2x) on the board or inside Settings to adjust animation and bot pacing.")
                 Spacer(modifier = Modifier.height(6.dp))
                 JewelActionButton(text = "GOT IT", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
             }
@@ -739,7 +983,18 @@ private fun GuideBullet(title: String, body: String) {
 }
 
 @Composable
-fun MatchLogDialog(logs: List<String>, onDismiss: () -> Unit) {
+fun MatchLogDialog(
+    logs: List<String>,
+    onDismiss: () -> Unit,
+    players: List<PlayerState> = emptyList()
+) {
+    val ranked = remember(players) {
+        players.sortedWith(
+            compareBy<PlayerState> { it.isEliminated }
+                .thenByDescending { it.tileIndex }
+                .thenByDescending { it.gold }
+        )
+    }
     Dialog(onDismissRequest = onDismiss) {
         CarvedWoodPanel(cornerRadius = 20.dp, borderColor = CarvedBronze, modifier = Modifier.fillMaxWidth()) {
             Column {
@@ -748,15 +1003,45 @@ fun MatchLogDialog(logs: List<String>, onDismiss: () -> Unit) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("EXPEDITION LOG", style = MaterialTheme.typography.titleLarge, color = BrightGold)
+                    Text("STANDINGS & LOG", style = MaterialTheme.typography.titleLarge, color = BrightGold)
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_close), tint = ParchmentLight)
                     }
                 }
+                if (ranked.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                        ranked.forEachIndexed { idx, p ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (p.isEliminated) Color(0xFF331515) else Color.Black.copy(alpha = 0.28f))
+                                    .border(1.dp, if (idx == 0 && !p.isEliminated) BrightGold else CarvedBronze.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("#${idx + 1}", style = MaterialTheme.typography.labelMedium, color = if (p.isEliminated) RubyHazard else BrightGold)
+                                    Text(p.name, style = MaterialTheme.typography.labelMedium, color = if (p.isEliminated) Color(0xFFFFB0B0) else ParchmentLight)
+                                    if (p.isEliminated) {
+                                        Text("OUT", fontSize = 8.sp, color = RubyHazard, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+                                Text(
+                                    text = "Tile #${p.tileIndex} · ${p.hearts}♥ · ${p.gold}G",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ParchmentMid
+                                )
+                            }
+                        }
+                    }
+                    Text("RECENT EVENTS", style = MaterialTheme.typography.labelMedium, color = BrightGold, modifier = Modifier.padding(bottom = 4.dp))
+                }
                 if (logs.isEmpty()) {
                     Text("No events yet — roll the dice!", color = ParchmentMid, style = MaterialTheme.typography.bodyMedium)
                 } else {
-                    LazyColumn(modifier = Modifier.height(260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyColumn(modifier = Modifier.height(210.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(logs) { line ->
                             Row(
                                 modifier = Modifier

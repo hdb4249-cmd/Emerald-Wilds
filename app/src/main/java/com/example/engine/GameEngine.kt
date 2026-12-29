@@ -16,6 +16,7 @@ import com.example.domain.model.LobbySeatConfig
 import com.example.domain.model.PendingCardState
 import com.example.domain.model.PlacedTrap
 import com.example.domain.model.PlayerState
+import com.example.domain.model.PreEventSnapshot
 import com.example.domain.model.StatusEffect
 import com.example.domain.model.StatusType
 import com.example.domain.model.TacticalActionType
@@ -165,6 +166,20 @@ object GameEngine {
         return queue.removeAt(0)
     }
 
+    private fun aliveOtherIndices(players: List<PlayerState>, excludeIdx: Int): List<Int> =
+        players.indices.filter { it != excludeIdx && !players[it].isEliminated }
+
+    private fun aliveIndices(players: List<PlayerState>): List<Int> =
+        players.indices.filter { !players[it].isEliminated }
+
+    private fun snapshotOf(state: GameState): PreEventSnapshot = PreEventSnapshot(
+        players = state.players,
+        weather = state.weather,
+        weatherRoundsLeft = state.weatherRoundsLeft,
+        traps = state.traps,
+        obstructions = state.obstructions
+    )
+
     fun applyPreRollTacticalAction(
         state: GameState,
         action: TacticalActionType,
@@ -174,6 +189,7 @@ object GameEngine {
         useCharge: Boolean = true
     ): Pair<GameState, String> {
         val actor = state.activePlayer ?: return state to "No active player"
+        if (actor.isEliminated || actor.hearts <= 0) return state to "${actor.name} is eliminated."
         if (actor.preRollActionUsed) return state to "Already used a tactical action this turn."
 
         val canUseCharge = useCharge && actor.tacticalCharges > 0
@@ -195,8 +211,8 @@ object GameEngine {
 
         return when (action) {
             TacticalActionType.HELP -> {
-                val targetIdx = players.indexOfFirst { it.id == targetPlayerId && it.id != actor.id }
-                if (targetIdx < 0) return state to "Pick a rival to help."
+                val targetIdx = players.indexOfFirst { it.id == targetPlayerId && it.id != actor.id && !it.isEliminated }
+                if (targetIdx < 0) return state to "Pick an active rival to help."
                 val target = players[targetIdx]
                 val goodwill = scaleGoldForPlayer(updatedActor, 15, ExpeditionSites.byId(state.siteId))
                 players[targetIdx] = target.copy(
@@ -217,8 +233,8 @@ object GameEngine {
             }
 
             TacticalActionType.BACKSTAB -> {
-                val targetIdx = players.indexOfFirst { it.id == targetPlayerId && it.id != actor.id }
-                if (targetIdx < 0) return state to "Pick a rival to backstab."
+                val targetIdx = players.indexOfFirst { it.id == targetPlayerId && it.id != actor.id && !it.isEliminated }
+                if (targetIdx < 0) return state to "Pick an active rival to backstab."
                 val target = players[targetIdx]
                 val stolen = minOf(target.gold, 45)
                 val backTile = (target.tileIndex - 2).coerceAtLeast(0)
@@ -246,14 +262,14 @@ object GameEngine {
                         statusBanner = msg,
                         recentLog = (listOf(msg) + state.recentLog).take(12),
                         activeVfx = ActiveVfx(kind = VfxKind.BACKSTAB, message = "BACKSTAB! -${stolen}G", targetPlayerId = target.id, accentHex = 0xFFE04848),
-                        floatingPopups = listOf(FloatingPopup(tileIndex = target.tileIndex, text = "-${stolen}G", colorHex = 0xFFFF5E5B)),
+                        floatingPopups = listOf(FloatingPopup(tileIndex = backTile, text = "-${stolen}G · -2", colorHex = 0xFFFF5E5B)),
                         shakeTriggerId = System.nanoTime()
                     ) to msg
                 }
             }
 
             TacticalActionType.OBSTRUCT -> {
-                val targetIdx = players.indexOfFirst { it.id == targetPlayerId && it.id != actor.id }
+                val targetIdx = players.indexOfFirst { it.id == targetPlayerId && it.id != actor.id && !it.isEliminated }
                 val tileToBlock = targetTileIndex?.coerceIn(1, BoardGenerator.TOTAL_TILES - 1)
                     ?: targetIdx.takeIf { it >= 0 }?.let { (players[it].tileIndex + 3).coerceIn(1, BoardGenerator.TOTAL_TILES - 1) }
                     ?: ((actor.tileIndex + 4).coerceIn(1, BoardGenerator.TOTAL_TILES - 1))
@@ -304,12 +320,13 @@ object GameEngine {
 
     fun activateCharacterAbility(state: GameState): Pair<GameState, String> {
         val actor = state.activePlayer ?: return state to "No active player"
+        if (actor.isEliminated || actor.hearts <= 0) return state to "${actor.name} is eliminated."
         if (actor.activeCooldown > 0) return state to "Ability recharging (${actor.activeCooldown} turns left)."
         if (actor.hasStatus(StatusType.SILENCED)) return state to "Silenced by Fever Mist!"
 
         val players = state.players.toMutableList()
         val site = ExpeditionSites.byId(state.siteId)
-        val leaderIdx = players.indices.filter { it != state.activePlayerIndex }
+        val leaderIdx = aliveOtherIndices(players, state.activePlayerIndex)
             .maxByOrNull { players[it].tileIndex }
 
         val updatedActor: PlayerState
@@ -398,6 +415,7 @@ object GameEngine {
      */
     fun checkTrapAndObstructionAt(state: GameState, playerIdx: Int, tileIndex: Int): Pair<GameState, String?> {
         val player = state.players[playerIdx]
+        if (player.isEliminated) return state to null
         val traps = state.traps.toMutableList()
         val obs = state.obstructions.toMutableList()
         val players = state.players.toMutableList()
@@ -425,8 +443,13 @@ object GameEngine {
                         notes += "SPRUNG! ${hitTrap.ownerName}'s Snare pulled ${updatedPlayer.name} back 3 tiles!"
                     }
                     TrapType.DART_TRAP -> {
-                        updatedPlayer = updatedPlayer.copy(hearts = (updatedPlayer.hearts - 1).coerceAtLeast(0))
-                        notes += "SPRUNG! ${hitTrap.ownerName}'s Dart Trap dealt 1 Heart damage!"
+                        val remainingHearts = (updatedPlayer.hearts - 1).coerceAtLeast(0)
+                        updatedPlayer = updatedPlayer.copy(hearts = remainingHearts)
+                        notes += if (remainingHearts <= 0) {
+                            "FATAL! ${hitTrap.ownerName}'s Dart Trap eliminated ${updatedPlayer.name}!"
+                        } else {
+                            "SPRUNG! ${hitTrap.ownerName}'s Dart Trap dealt 1 Heart damage!"
+                        }
                     }
                     TrapType.QUICKSAND_TRAP -> {
                         val lost = minOf(updatedPlayer.gold, 25)
@@ -434,7 +457,7 @@ object GameEngine {
                             gold = updatedPlayer.gold - lost,
                             statuses = addOrRefreshStatus(updatedPlayer.statuses, StatusType.SLOWED, 1)
                         )
-                        if (ownerIdx >= 0) {
+                        if (ownerIdx >= 0 && !players[ownerIdx].isEliminated) {
                             players[ownerIdx] = players[ownerIdx].copy(gold = players[ownerIdx].gold + lost)
                         }
                         notes += "SPRUNG! ${hitTrap.ownerName}'s Quicksand slowed you & took ${lost}G!"
@@ -445,7 +468,7 @@ object GameEngine {
         }
 
         val hitObs = obs.firstOrNull { it.tileIndex == tileIndex && it.ownerId != player.id }
-        if (hitObs != null) {
+        if (hitObs != null && updatedPlayer.hearts > 0) {
             obs.remove(hitObs)
             updatedPlayer = updatedPlayer.copy(
                 statuses = addOrRefreshStatus(updatedPlayer.statuses, StatusType.SLOWED, 1)
@@ -463,6 +486,7 @@ object GameEngine {
             players = players,
             traps = traps,
             obstructions = obs,
+            statusBanner = joined,
             recentLog = (listOf(joined) + state.recentLog).take(12),
             activeVfx = vfx,
             floatingPopups = listOf(FloatingPopup(tileIndex = tileIndex, text = if (hitTrap != null) "TRAP!" else "BLOCKED!", colorHex = 0xFFFF6FE3)),
@@ -477,6 +501,12 @@ object GameEngine {
         val playerIdx = state.activePlayerIndex
         val player = state.players[playerIdx]
         val site = ExpeditionSites.byId(state.siteId)
+
+        // If player lost their last heart mid-hop (e.g., Dart Trap), eliminate them immediately!
+        if (player.isEliminated || player.hearts <= 0) {
+            return markPlayerEliminated(state, playerIdx, "${player.name} fell to a jungle hazard and is eliminated!")
+        }
+
         val tile = state.boardTiles.getOrNull(player.tileIndex) ?: return state
 
         // Check Temple Victory first
@@ -485,11 +515,14 @@ object GameEngine {
             return state.copy(
                 turnPhase = TurnPhase.VICTORY,
                 winnerId = player.id,
+                victoryByLastStanding = false,
                 matchGoldEarnedForBank = bankGold,
                 statusBanner = "${player.name} claims the Heart of the Temple!",
                 recentLog = (listOf("🏆 ${player.name} won the expedition! (+${bankGold}G banked)") + state.recentLog).take(12)
             )
         }
+
+        val preSnapshot = snapshotOf(state)
 
         // Check Camp / Base Camp
         if (tile.type == TileType.CAMP || tile.type == TileType.START) {
@@ -514,7 +547,14 @@ object GameEngine {
             return state.copy(
                 players = players,
                 lastEvent = campEvent,
-                pendingCard = PendingCardState(campEvent, emptyList(), campEvent.description, tile.index),
+                pendingCard = PendingCardState(
+                    event = campEvent,
+                    combos = emptyList(),
+                    resolvedSummary = campEvent.description,
+                    tileIndex = tile.index,
+                    outcomeIsNegative = false,
+                    preEventSnapshot = preSnapshot
+                ),
                 turnPhase = TurnPhase.RESOLVING_CARD,
                 statusBanner = "${player.name} found a supply crate (+${rewardGold}G)!",
                 activeVfx = ActiveVfx(kind = VfxKind.GOLD, message = "+${rewardGold}G", tileIndex = tile.index, accentHex = 0xFFFFD97D)
@@ -551,7 +591,13 @@ object GameEngine {
         if (event.choices.isNotEmpty()) {
             val preview = "${event.title}: Choose your fate!"
             return tempState.copy(
-                pendingCard = PendingCardState(event, combos, preview, tile.index),
+                pendingCard = PendingCardState(
+                    event = event,
+                    combos = combos,
+                    resolvedSummary = preview,
+                    tileIndex = tile.index,
+                    preEventSnapshot = preSnapshot
+                ),
                 turnPhase = TurnPhase.CHOICE_PENDING,
                 statusBanner = "${currentPlayer.name} landed on ${event.title}!"
             )
@@ -559,18 +605,18 @@ object GameEngine {
 
         val (appliedState, summary, extraTurn) = applyEventAndCombos(tempState, event, combos, null, random)
         val afterPlayer = appliedState.players[playerIdx]
-        val popups = mutableListOf<FloatingPopup>()
-        val goldDiff = afterPlayer.gold - currentPlayer.gold
-        val heartDiff = afterPlayer.hearts - currentPlayer.hearts
-        if (goldDiff > 0) popups.add(FloatingPopup(tileIndex = tile.index, text = "+${goldDiff}G", colorHex = 0xFFFFD66B))
-        if (goldDiff < 0) popups.add(FloatingPopup(tileIndex = tile.index, text = "${goldDiff}G", colorHex = 0xFFFF8A80))
-        if (heartDiff > 0) popups.add(FloatingPopup(tileIndex = tile.index, text = "+$heartDiff ♥", colorHex = 0xFF4BE8A0))
-        if (heartDiff < 0) popups.add(FloatingPopup(tileIndex = tile.index, text = "$heartDiff ♥", colorHex = 0xFFFF5E5B))
-        if (combos.isNotEmpty()) popups.add(FloatingPopup(tileIndex = tile.index, text = "COMBO!", colorHex = 0xFFFFE57F))
-        val shouldShake = effectiveType == TileType.RED || event.effectType == EventEffectType.STAMPEDE_KNOCK || event.effectType == EventEffectType.QUAKE || heartDiff < 0
+        val (popups, outcomeNegative, shouldShake) = buildOutcomeFeedback(currentPlayer, afterPlayer, effectiveType, event, combos, tile.index)
 
         return appliedState.copy(
-            pendingCard = PendingCardState(event, combos, summary, tile.index, grantsExtraTurn = extraTurn),
+            pendingCard = PendingCardState(
+                event = event,
+                combos = combos,
+                resolvedSummary = summary,
+                tileIndex = tile.index,
+                grantsExtraTurn = extraTurn,
+                outcomeIsNegative = outcomeNegative,
+                preEventSnapshot = preSnapshot
+            ),
             turnPhase = TurnPhase.RESOLVING_CARD,
             statusBanner = summary,
             recentLog = (listOf("${currentPlayer.name}: $summary") + appliedState.recentLog).take(12),
@@ -582,15 +628,54 @@ object GameEngine {
         )
     }
 
+    private fun buildOutcomeFeedback(
+        before: PlayerState,
+        after: PlayerState,
+        effectiveType: TileType,
+        event: TileEvent,
+        combos: List<ComboTriggerResult>,
+        tileIndex: Int
+    ): Triple<List<FloatingPopup>, Boolean, Boolean> {
+        val popups = mutableListOf<FloatingPopup>()
+        val goldDiff = after.gold - before.gold
+        val heartDiff = after.hearts - before.hearts
+        val tileDiff = after.tileIndex - before.tileIndex
+        if (goldDiff > 0) popups.add(FloatingPopup(tileIndex = after.tileIndex, text = "+${goldDiff}G", colorHex = 0xFFFFD66B))
+        if (goldDiff < 0) popups.add(FloatingPopup(tileIndex = after.tileIndex, text = "${goldDiff}G", colorHex = 0xFFFF8A80))
+        if (heartDiff > 0) popups.add(FloatingPopup(tileIndex = after.tileIndex, text = "+$heartDiff ♥", colorHex = 0xFF4BE8A0))
+        if (heartDiff < 0) popups.add(FloatingPopup(tileIndex = after.tileIndex, text = "$heartDiff ♥", colorHex = 0xFFFF5E5B))
+        if (tileDiff > 0) popups.add(FloatingPopup(tileIndex = tileIndex, text = "+$tileDiff TILES", colorHex = 0xFF4BE8A0))
+        if (tileDiff < 0) popups.add(FloatingPopup(tileIndex = tileIndex, text = "$tileDiff TILES", colorHex = 0xFFFF8A80))
+        if (combos.isNotEmpty()) popups.add(FloatingPopup(tileIndex = after.tileIndex, text = "COMBO!", colorHex = 0xFFFFE57F))
+
+        val negative = (heartDiff < 0 || goldDiff < 0 || tileDiff < 0 ||
+            (effectiveType == TileType.RED && combos.none { it.negatePenalty } && goldDiff <= 0 && heartDiff <= 0 && tileDiff <= 0))
+        val shouldShake = heartDiff < 0 || event.effectType == EventEffectType.STAMPEDE_KNOCK || event.effectType == EventEffectType.QUAKE ||
+            (effectiveType == TileType.RED && negative)
+        return Triple(popups, negative, shouldShake)
+    }
+
     /**
      * Re-rolls a player's pending tile card (triggered by watching a Rewarded Ad once per turn).
-     * Grants a fresh non-hazard boon/mystery card so watching an ad feels genuinely rewarding!
+     * Restores the pre-event snapshot first so re-rolling a Red hazard cleanly undoes its penalty!
      */
     fun rerollPendingCard(state: GameState, random: Random = Random.Default): GameState {
         val pending = state.pendingCard ?: return state
         if (state.adRerollUsedThisTurn) return state
         val playerIdx = state.activePlayerIndex
-        val currentPlayer = state.players.getOrNull(playerIdx) ?: return state
+
+        // Roll back the original card's penalties/changes before applying the fresh card
+        val restoredState = pending.preEventSnapshot?.let { snap ->
+            state.copy(
+                players = snap.players,
+                weather = snap.weather,
+                weatherRoundsLeft = snap.weatherRoundsLeft,
+                traps = snap.traps,
+                obstructions = snap.obstructions
+            )
+        } ?: state
+
+        val currentPlayer = restoredState.players.getOrNull(playerIdx) ?: return state
         val freshType = if (pending.event.color == TileType.RED) {
             if (random.nextFloat() < 0.65f) TileType.GREEN else TileType.BLUE
         } else {
@@ -599,40 +684,73 @@ object GameEngine {
         val altPool = TileEventRegistry.eventsForSiteAndType(state.siteId, freshType)
             .filter { it.id != pending.event.id }
         val freshEvent = altPool.randomOrNull(random) ?: return state
-        val combos = ComboResolver.evaluate(currentPlayer, freshEvent, state.weather)
+        val combos = ComboResolver.evaluate(currentPlayer, freshEvent, restoredState.weather)
+        val newSnapshot = pending.preEventSnapshot ?: snapshotOf(restoredState)
 
         if (freshEvent.choices.isNotEmpty()) {
-            return state.copy(
-                pendingCard = PendingCardState(freshEvent, combos, "${freshEvent.title}: Choose your new fate!", pending.tileIndex),
+            return restoredState.copy(
+                pendingCard = PendingCardState(
+                    event = freshEvent,
+                    combos = combos,
+                    resolvedSummary = "${freshEvent.title}: Choose your new fate!",
+                    tileIndex = pending.tileIndex,
+                    preEventSnapshot = newSnapshot
+                ),
                 turnPhase = TurnPhase.CHOICE_PENDING,
                 adRerollUsedThisTurn = true,
                 lastEvent = freshEvent,
                 statusBanner = "RE-ROLLED! ${freshEvent.title}!"
             )
         }
-        val (applied, summary, extraTurn) = applyEventAndCombos(state, freshEvent, combos, null, random)
+        val (applied, summary, extraTurn) = applyEventAndCombos(restoredState, freshEvent, combos, null, random)
+        val afterPlayer = applied.players[playerIdx]
+        val (popups, negative, shouldShake) = buildOutcomeFeedback(currentPlayer, afterPlayer, freshType, freshEvent, combos, pending.tileIndex)
         return applied.copy(
-            pendingCard = PendingCardState(freshEvent, combos, "RE-ROLLED! $summary", pending.tileIndex, grantsExtraTurn = extraTurn),
+            pendingCard = PendingCardState(
+                event = freshEvent,
+                combos = combos,
+                resolvedSummary = "RE-ROLLED! $summary",
+                tileIndex = pending.tileIndex,
+                grantsExtraTurn = extraTurn,
+                outcomeIsNegative = negative,
+                preEventSnapshot = newSnapshot
+            ),
             turnPhase = TurnPhase.RESOLVING_CARD,
             adRerollUsedThisTurn = true,
             lastEvent = freshEvent,
             statusBanner = "RE-ROLLED! $summary",
             recentLog = (listOf("${currentPlayer.name} re-rolled into ${freshEvent.title}!") + applied.recentLog).take(12),
-            floatingPopups = listOf(FloatingPopup(tileIndex = pending.tileIndex, text = "RE-ROLLED!", colorHex = 0xFFFFD66B))
+            floatingPopups = listOf(FloatingPopup(tileIndex = pending.tileIndex, text = "RE-ROLLED!", colorHex = 0xFFFFD66B)) + popups,
+            shakeTriggerId = if (shouldShake) System.nanoTime() else applied.shakeTriggerId
         )
     }
 
     fun resolveChoiceCard(state: GameState, choiceId: String, random: Random = Random.Default): GameState {
         val pending = state.pendingCard ?: return state
+        val playerIdx = state.activePlayerIndex
+        val beforePlayer = state.players.getOrNull(playerIdx) ?: return state
         val (appliedState, summary, extraTurn) = applyEventAndCombos(
             state, pending.event, pending.combos, choiceId, random
         )
-        val actorName = state.activePlayer?.name ?: "Explorer"
+        val afterPlayer = appliedState.players[playerIdx]
+        val (popups, negative, shouldShake) = buildOutcomeFeedback(
+            beforePlayer, afterPlayer, pending.event.color, pending.event, pending.combos, pending.tileIndex
+        )
         return appliedState.copy(
-            pendingCard = pending.copy(resolvedSummary = summary, grantsExtraTurn = extraTurn),
+            pendingCard = pending.copy(
+                resolvedSummary = summary,
+                grantsExtraTurn = extraTurn,
+                outcomeIsNegative = negative,
+                botSelectedChoiceId = choiceId
+            ),
             turnPhase = TurnPhase.RESOLVING_CARD,
             statusBanner = summary,
-            recentLog = (listOf("$actorName: $summary") + appliedState.recentLog).take(12)
+            recentLog = (listOf("${beforePlayer.name}: $summary") + appliedState.recentLog).take(12),
+            activeVfx = if (pending.combos.isNotEmpty()) {
+                ActiveVfx(kind = VfxKind.COMBO, message = "COMBO: ${pending.combos.first().name}", tileIndex = pending.tileIndex, accentHex = 0xFFFFD97D)
+            } else null,
+            floatingPopups = popups,
+            shakeTriggerId = if (shouldShake) System.nanoTime() else appliedState.shakeTriggerId
         )
     }
 
@@ -679,7 +797,7 @@ object GameEngine {
         if (choiceId != null) {
             when (event.id) {
                 "B01" -> if (choiceId == "swap") {
-                    val leaderIdx = players.indices.filter { it != pIdx }.maxByOrNull { players[it].tileIndex }
+                    val leaderIdx = aliveOtherIndices(players, pIdx).maxByOrNull { players[it].tileIndex }
                     if (leaderIdx != null && players[leaderIdx].tileIndex > p.tileIndex) {
                         val leaderTile = players[leaderIdx].tileIndex
                         players[leaderIdx] = players[leaderIdx].copy(tileIndex = p.tileIndex)
@@ -701,7 +819,7 @@ object GameEngine {
                     notes += "Paid 60G for +1 Heart."
                 } else notes += "Not enough Gold — kept moving."
                 "B10" -> if (choiceId == "steal" && p.gold >= 70) {
-                    val leaderIdx = players.indices.filter { it != pIdx }.maxByOrNull { players[it].tileIndex }
+                    val leaderIdx = aliveOtherIndices(players, pIdx).maxByOrNull { players[it].tileIndex }
                     p = p.copy(gold = p.gold - 70)
                     if (leaderIdx != null) {
                         val leader = players[leaderIdx]
@@ -737,10 +855,10 @@ object GameEngine {
                     notes += "Summoned Sunlit! (+Shield & +${g}G)"
                 } else {
                     weather = GlobalWeather.MONSOON; weatherRounds = 2
-                    players.indices.filter { it != pIdx }.forEach { idx ->
+                    aliveOtherIndices(players, pIdx).forEach { idx ->
                         players[idx] = players[idx].copy(statuses = addOrRefreshStatus(players[idx].statuses, StatusType.SLOWED, 1))
                     }
-                    notes += "Summoned Monsoon! Rivals slowed."
+                    notes += "Summoned Monsoon! Active rivals slowed."
                 }
                 "B16" -> if (choiceId == "extra") {
                     if (p.inventory.isNotEmpty()) {
@@ -754,8 +872,14 @@ object GameEngine {
                 }
                 "B17" -> if (choiceId == "curse") {
                     val g = scaleGoldForPlayer(p, 120 * doubleMult, site)
-                    p = p.copy(gold = p.gold + g, statuses = addOrRefreshStatus(p.statuses, StatusType.HEXED, 3))
-                    notes += "Claimed +${g}G, accepted Hexed!"
+                    val reflected = combos.any { it.reflectCurseToLeader } || negatedByCombo
+                    p = if (reflected) {
+                        notes += "Claimed +${g}G — Amulet deflected Hexed!"
+                        p.copy(gold = p.gold + g)
+                    } else {
+                        notes += "Claimed +${g}G, accepted Hexed!"
+                        p.copy(gold = p.gold + g, statuses = addOrRefreshStatus(p.statuses, StatusType.HEXED, 3))
+                    }
                 } else {
                     p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 1, state.exactRollRequired))
                     notes += "Walked safely (+1 tile)."
@@ -768,7 +892,7 @@ object GameEngine {
                     notes += "Wrong answer! -2 tiles."
                 }
                 "B23" -> if (choiceId == "pull") {
-                    val leaderIdx = players.indices.filter { it != pIdx }.maxByOrNull { players[it].tileIndex }
+                    val leaderIdx = aliveOtherIndices(players, pIdx).maxByOrNull { players[it].tileIndex }
                     if (leaderIdx != null) {
                         players[leaderIdx] = players[leaderIdx].copy(tileIndex = (players[leaderIdx].tileIndex - 3).coerceAtLeast(0))
                         notes += "Pulled ${players[leaderIdx].name} back 3 tiles!"
@@ -792,15 +916,22 @@ object GameEngine {
                     p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired))
                     notes += if (delta >= 0) "Moved +$delta tiles." else "Pushed back ${abs(delta)} tiles."
                     if (event.secondaryMagnitude > 0) {
-                        if (event.id == "G19") p = p.copy(tacticalCharges = p.tacticalCharges + 1)
+                        if (event.id == "G19") p = p.copy(tacticalCharges = (p.tacticalCharges + 1).coerceAtMost(2))
                         else {
                             val g = scaleGoldForPlayer(p, event.secondaryMagnitude * doubleMult, site)
                             p = p.copy(gold = p.gold + g); notes += "+${g}G."
                         }
+                    } else if (event.secondaryMagnitude < 0) {
+                        p = p.copy(gold = (p.gold + event.secondaryMagnitude).coerceAtLeast(0))
+                        notes += "Lost ${abs(event.secondaryMagnitude)}G."
                     }
                     if (event.id == "G24" || event.id == "G25") {
                         p = p.copy(statuses = p.statuses.filter { it.type.isBuff })
                         if (event.id == "G25") p = p.copy(hearts = (p.hearts + 1).coerceAtMost(p.maxHearts))
+                    }
+                    event.statusApplied?.let {
+                        p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns))
+                        notes += "Gained ${it.displayName}!"
                     }
                     event.weatherApplied?.let { weather = it; weatherRounds = 2; notes += "Weather: ${it.displayName}!" }
                 }
@@ -812,8 +943,11 @@ object GameEngine {
                         p = p.copy(hearts = (p.hearts + event.secondaryMagnitude).coerceAtMost(p.maxHearts))
                         notes += "+${event.secondaryMagnitude} Heart."
                     }
-                    event.statusApplied?.let { p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns)) }
-                    event.weatherApplied?.let { weather = it; weatherRounds = 2 }
+                    event.statusApplied?.let {
+                        p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns))
+                        notes += "${it.displayName}!"
+                    }
+                    event.weatherApplied?.let { weather = it; weatherRounds = 2; notes += "Weather: ${it.displayName}!" }
                 }
                 EventEffectType.HEART_DELTA -> {
                     if (event.magnitude < 0) {
@@ -824,7 +958,7 @@ object GameEngine {
                             p = p.copy(hearts = (p.hearts + event.magnitude).coerceAtLeast(0))
                             notes += "Lost ${abs(event.magnitude)} Heart."
                             if (event.secondaryMagnitude < 0) {
-                                if (event.id == "R12") {
+                                if (event.id == "R12" || event.id == "R26") {
                                     p = p.copy(gold = (p.gold + event.secondaryMagnitude).coerceAtLeast(0))
                                     notes += "Dropped ${abs(event.secondaryMagnitude)}G."
                                 } else {
@@ -836,6 +970,10 @@ object GameEngine {
                                 p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns))
                                 notes += "${it.displayName}!"
                             }
+                            event.weatherApplied?.let {
+                                weather = it; weatherRounds = 2
+                                notes += "Weather: ${it.displayName}!"
+                            }
                         }
                     } else {
                         p = p.copy(
@@ -843,6 +981,10 @@ object GameEngine {
                             statuses = p.statuses.filterNot { it.type == StatusType.POISONED }
                         )
                         notes += "+${event.magnitude} Heart & cured Poison."
+                        event.statusApplied?.let {
+                            p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns))
+                            notes += "Gained ${it.displayName}!"
+                        }
                     }
                 }
                 EventEffectType.ADD_ITEM -> {
@@ -857,7 +999,9 @@ object GameEngine {
                         }
                     }
                     if (event.magnitude > 0) {
-                        p = p.copy(gold = p.gold + scaleGoldForPlayer(p, event.magnitude, site))
+                        val g = scaleGoldForPlayer(p, event.magnitude, site)
+                        p = p.copy(gold = p.gold + g)
+                        notes += "+${g}G."
                     }
                 }
                 EventEffectType.ADD_STATUS -> {
@@ -906,16 +1050,18 @@ object GameEngine {
                     notes += "Hurled back to Tile #$prev!"
                 }
                 EventEffectType.STAMPEDE_KNOCK -> {
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, event.magnitude - eclipsePenalty, state.exactRollRequired))
-                    players.indices.filter { it != pIdx && abs(players[it].tileIndex - state.players[pIdx].tileIndex) <= 3 }
+                    val origin = p.tileIndex
+                    p = p.copy(tileIndex = computeTargetTile(origin, event.magnitude - eclipsePenalty, state.exactRollRequired))
+                    aliveOtherIndices(players, pIdx).filter { abs(players[it].tileIndex - origin) <= 3 }
                         .forEach { idx ->
                             players[idx] = players[idx].copy(tileIndex = (players[idx].tileIndex - 2).coerceAtLeast(0))
                         }
                     notes += "Stampede knocked you back & scattered rivals!"
                 }
                 EventEffectType.FLASH_FLOOD -> {
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, event.magnitude - eclipsePenalty, state.exactRollRequired))
-                    players.indices.filter { it != pIdx && players[it].tileIndex < state.players[pIdx].tileIndex }
+                    val origin = p.tileIndex
+                    p = p.copy(tileIndex = computeTargetTile(origin, event.magnitude - eclipsePenalty, state.exactRollRequired))
+                    aliveOtherIndices(players, pIdx).filter { players[it].tileIndex < origin }
                         .forEach { idx ->
                             players[idx] = players[idx].copy(tileIndex = (players[idx].tileIndex - 1).coerceAtLeast(0))
                         }
@@ -924,7 +1070,7 @@ object GameEngine {
                 EventEffectType.QUAKE -> {
                     val origin = p.tileIndex
                     p = p.copy(tileIndex = computeTargetTile(origin, event.magnitude - eclipsePenalty, state.exactRollRequired))
-                    players.indices.filter { it != pIdx && abs(players[it].tileIndex - origin) <= 3 }
+                    aliveOtherIndices(players, pIdx).filter { abs(players[it].tileIndex - origin) <= 3 }
                         .forEach { idx ->
                             players[idx] = players[idx].copy(tileIndex = (players[idx].tileIndex - 2).coerceAtLeast(0))
                         }
@@ -940,12 +1086,12 @@ object GameEngine {
                 }
                 EventEffectType.GLOBAL_SHIFT -> {
                     val dir = if (random.nextBoolean()) event.magnitude else -event.magnitude
-                    players.indices.forEach { idx ->
+                    aliveIndices(players).forEach { idx ->
                         val pl = if (idx == pIdx) p else players[idx]
                         val updated = pl.copy(tileIndex = computeTargetTile(pl.tileIndex, dir, state.exactRollRequired))
                         if (idx == pIdx) p = updated else players[idx] = updated
                     }
-                    notes += if (dir > 0) "All explorers surged +$dir!" else "All explorers slid $dir!"
+                    notes += if (dir > 0) "All active explorers surged +$dir!" else "All active explorers slid $dir!"
                 }
                 EventEffectType.TELEPORT_RANDOM -> {
                     val delta = random.nextInt(event.secondaryMagnitude, event.magnitude + 1)
@@ -953,25 +1099,37 @@ object GameEngine {
                     notes += if (delta >= 0) "Portal jumped +$delta tiles!" else "Portal dropped $delta tiles!"
                 }
                 EventEffectType.DUEL -> {
-                    val rivalIdx = players.indices.filter { it != pIdx }.minByOrNull { abs(players[it].tileIndex - p.tileIndex) }
+                    val rivalIdx = aliveOtherIndices(players, pIdx).minByOrNull { abs(players[it].tileIndex - p.tileIndex) }
                     if (rivalIdx != null) {
+                        val winMove = event.magnitude.coerceAtLeast(1)
+                        val loseMove = event.secondaryMagnitude.takeIf { it < 0 } ?: -2
                         val r1 = random.nextInt(1, 7); val r2 = random.nextInt(1, 7)
                         if (r1 >= r2) {
-                            p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 3, state.exactRollRequired))
-                            players[rivalIdx] = players[rivalIdx].copy(tileIndex = (players[rivalIdx].tileIndex - 2).coerceAtLeast(0))
-                            notes += "Won duel ($r1 vs $r2)! You +3, ${players[rivalIdx].name} -2."
+                            p = p.copy(tileIndex = computeTargetTile(p.tileIndex, winMove, state.exactRollRequired))
+                            players[rivalIdx] = players[rivalIdx].copy(tileIndex = computeTargetTile(players[rivalIdx].tileIndex, loseMove, state.exactRollRequired))
+                            notes += "Won duel ($r1 vs $r2)! You +$winMove, ${players[rivalIdx].name} $loseMove."
                         } else {
-                            p = p.copy(tileIndex = (p.tileIndex - 2).coerceAtLeast(0))
-                            players[rivalIdx] = players[rivalIdx].copy(tileIndex = computeTargetTile(players[rivalIdx].tileIndex, 3, state.exactRollRequired))
-                            notes += "Lost duel ($r1 vs $r2) to ${players[rivalIdx].name}."
+                            p = p.copy(tileIndex = computeTargetTile(p.tileIndex, loseMove, state.exactRollRequired))
+                            players[rivalIdx] = players[rivalIdx].copy(tileIndex = computeTargetTile(players[rivalIdx].tileIndex, winMove, state.exactRollRequired))
+                            notes += "Lost duel ($r1 vs $r2) to ${players[rivalIdx].name} ($loseMove / +$winMove)."
                         }
+                    } else {
+                        notes += "No rivals standing to duel!"
                     }
                 }
                 EventEffectType.MYSTERY_CHEST -> {
                     if (random.nextBoolean()) {
-                        val g = scaleGoldForPlayer(p, 150 * doubleMult, site)
-                        p = p.copy(gold = p.gold + g)
-                        notes += "Treasure Chest! +${g}G!"
+                        val g = scaleGoldForPlayer(p, event.magnitude.coerceAtLeast(150) * doubleMult, site)
+                        val pool = ItemType.entries.filterNot { p.hasItem(it) }.ifEmpty { ItemType.entries }
+                        val gear = pool.random(random)
+                        p = if (p.inventory.size < 3) {
+                            notes += "Treasure Chest! +${g}G & ${gear.displayName}!"
+                            p.copy(gold = p.gold + g, inventory = p.inventory + gear)
+                        } else {
+                            val bonus = scaleGoldForPlayer(p, 50, site)
+                            notes += "Treasure Chest! +${g + bonus}G (bag full)!"
+                            p.copy(gold = p.gold + g + bonus)
+                        }
                     } else {
                         p = p.copy(hearts = (p.hearts - 1).coerceAtLeast(0))
                         notes += "Mimic attack! -1 Heart."
@@ -985,13 +1143,13 @@ object GameEngine {
                 }
                 EventEffectType.TRANSFER_DEBUFF -> {
                     val debuff = p.statuses.firstOrNull { !it.type.isBuff }
-                    val leaderIdx = players.indices.filter { it != pIdx }.maxByOrNull { players[it].tileIndex }
+                    val leaderIdx = aliveOtherIndices(players, pIdx).maxByOrNull { players[it].tileIndex }
                     if (debuff != null && leaderIdx != null) {
                         p = p.copy(statuses = p.statuses - debuff)
                         players[leaderIdx] = players[leaderIdx].copy(statuses = addOrRefreshStatus(players[leaderIdx].statuses, debuff.type, 2))
                         notes += "Passed ${debuff.type.displayName} to ${players[leaderIdx].name}!"
                     } else {
-                        val g = scaleGoldForPlayer(p, 40, site)
+                        val g = scaleGoldForPlayer(p, event.magnitude.coerceAtLeast(40), site)
                         p = p.copy(gold = p.gold + g); notes += "Clean slate! +${g}G."
                     }
                 }
@@ -1012,8 +1170,9 @@ object GameEngine {
                     notes += "Time Warp! +${event.magnitude} tiles & +${g}G."
                 }
                 EventEffectType.CARAVAN_TAX -> {
-                    val leaderIdx = players.indices.maxByOrNull { players[it].tileIndex }
-                    players.indices.forEach { idx ->
+                    val alive = aliveIndices(players)
+                    val leaderIdx = alive.maxByOrNull { if (it == pIdx) p.tileIndex else players[it].tileIndex }
+                    alive.forEach { idx ->
                         val pl = if (idx == pIdx) p else players[idx]
                         val updated = if (idx == leaderIdx) pl.copy(gold = (pl.gold - 40).coerceAtLeast(0)) else pl.copy(gold = pl.gold + 40)
                         if (idx == pIdx) p = updated else players[idx] = updated
@@ -1022,7 +1181,7 @@ object GameEngine {
                 }
                 EventEffectType.BRIDGE_TOLL -> {
                     var gained = 0
-                    players.indices.filter { it != pIdx && players[it].tileIndex < p.tileIndex }.forEach { idx ->
+                    aliveOtherIndices(players, pIdx).filter { players[it].tileIndex < p.tileIndex }.forEach { idx ->
                         val take = minOf(players[idx].gold, 30)
                         players[idx] = players[idx].copy(gold = players[idx].gold - take)
                         gained += take
@@ -1035,23 +1194,29 @@ object GameEngine {
                     }
                 }
                 EventEffectType.STAMPEDE_SHUFFLE -> {
-                    val sorted = players.indices.sortedBy { if (it == pIdx) p.tileIndex else players[it].tileIndex }
-                    val positions = sorted.map { if (it == pIdx) p.tileIndex else players[it].tileIndex }
-                    sorted.forEachIndexed { posIdx, playerSlot ->
-                        val newTile = positions[(posIdx - 1 + positions.size) % positions.size]
-                        if (playerSlot == pIdx) p = p.copy(tileIndex = newTile)
-                        else players[playerSlot] = players[playerSlot].copy(tileIndex = newTile)
+                    val alive = aliveIndices(players)
+                    if (alive.size >= 2) {
+                        val sorted = alive.sortedBy { if (it == pIdx) p.tileIndex else players[it].tileIndex }
+                        val positions = sorted.map { if (it == pIdx) p.tileIndex else players[it].tileIndex }
+                        sorted.forEachIndexed { posIdx, playerSlot ->
+                            val newTile = positions[(posIdx - 1 + positions.size) % positions.size]
+                            if (playerSlot == pIdx) p = p.copy(tileIndex = newTile)
+                            else players[playerSlot] = players[playerSlot].copy(tileIndex = newTile)
+                        }
+                        notes += "Stampede shuffled all active explorers' positions!"
                     }
-                    notes += "Stampede shuffled everyone's positions!"
                 }
                 EventEffectType.CHAOS_INVENTORY -> {
-                    val invs = players.mapIndexed { idx, pl -> if (idx == pIdx) p.inventory else pl.inventory }
-                    players.indices.forEach { idx ->
-                        val rotated = invs[(idx - 1 + invs.size) % invs.size]
-                        if (idx == pIdx) p = p.copy(inventory = rotated)
-                        else players[idx] = players[idx].copy(inventory = rotated)
+                    val alive = aliveIndices(players)
+                    if (alive.size >= 2) {
+                        val invs = alive.map { idx -> if (idx == pIdx) p.inventory else players[idx].inventory }
+                        alive.forEachIndexed { posIdx, playerSlot ->
+                            val rotated = invs[(posIdx - 1 + invs.size) % invs.size]
+                            if (playerSlot == pIdx) p = p.copy(inventory = rotated)
+                            else players[playerSlot] = players[playerSlot].copy(inventory = rotated)
+                        }
+                        notes += "Chaos Totem rotated all relics clockwise!"
                     }
-                    notes += "Chaos Totem rotated all relics clockwise!"
                 }
                 EventEffectType.MYSTERY_POTION -> {
                     when (random.nextInt(4)) {
@@ -1082,7 +1247,7 @@ object GameEngine {
                     notes += "${site.siteRewardTitle}! +$g Gold & +${event.magnitude} tiles."
                 }
                 EventEffectType.SWAP_LEADER -> {
-                    val leaderIdx = players.indices.filter { it != pIdx }.maxByOrNull { players[it].tileIndex }
+                    val leaderIdx = aliveOtherIndices(players, pIdx).maxByOrNull { players[it].tileIndex }
                     if (leaderIdx != null && players[leaderIdx].tileIndex > p.tileIndex) {
                         val leaderTile = players[leaderIdx].tileIndex
                         players[leaderIdx] = players[leaderIdx].copy(tileIndex = p.tileIndex)
@@ -1118,13 +1283,13 @@ object GameEngine {
                 if (p.inventory.size < 3 && !p.hasItem(item)) p = p.copy(inventory = p.inventory + item)
             }
             if (combo.knockRivalBack > 0) {
-                val rivalIdx = players.indices.filter { it != pIdx }.minByOrNull { abs(players[it].tileIndex - p.tileIndex) }
+                val rivalIdx = aliveOtherIndices(players, pIdx).minByOrNull { abs(players[it].tileIndex - p.tileIndex) }
                 if (rivalIdx != null) {
                     players[rivalIdx] = players[rivalIdx].copy(tileIndex = (players[rivalIdx].tileIndex - combo.knockRivalBack).coerceAtLeast(0))
                 }
             }
             if (combo.reflectCurseToLeader) {
-                val leaderIdx = players.indices.filter { it != pIdx }.maxByOrNull { players[it].tileIndex }
+                val leaderIdx = aliveOtherIndices(players, pIdx).maxByOrNull { players[it].tileIndex }
                 if (leaderIdx != null) {
                     players[leaderIdx] = players[leaderIdx].copy(statuses = addOrRefreshStatus(players[leaderIdx].statuses, StatusType.HEXED, 2))
                 }
@@ -1143,48 +1308,90 @@ object GameEngine {
         )
     }
 
+    private fun markPlayerEliminated(state: GameState, playerIdx: Int, reason: String? = null): GameState {
+        val players = state.players.toMutableList()
+        val current = players[playerIdx]
+        val droppedGold = current.gold
+        players[playerIdx] = current.copy(
+            hearts = 0,
+            isEliminated = true,
+            statuses = emptyList(),
+            activeCooldown = 0,
+            dashBonus = 0,
+            preRollActionUsed = true
+        )
+        val remaining = players.filter { !it.isEliminated }
+        val elimMsg = reason ?: if (remaining.size == 1) {
+            "${current.name} is ELIMINATED! Lost all Hearts (${droppedGold}G left behind). ${remaining.first().name} is the last explorer standing!"
+        } else {
+            "${current.name} is ELIMINATED! Lost all Hearts and is out of the expedition."
+        }
+        return state.copy(
+            players = players,
+            pendingCard = null,
+            eliminationMessage = elimMsg,
+            turnPhase = TurnPhase.ELIMINATED_NOTICE,
+            statusBanner = elimMsg,
+            recentLog = (listOf("☠ $elimMsg") + state.recentLog).take(12),
+            activeVfx = ActiveVfx(kind = VfxKind.HAZARD, message = "${current.name} ELIMINATED!", tileIndex = current.tileIndex, accentHex = 0xFFE04848),
+            floatingPopups = listOf(FloatingPopup(tileIndex = current.tileIndex, text = "OUT!", colorHex = 0xFFFF5E5B)),
+            shakeTriggerId = System.nanoTime()
+        )
+    }
+
+    private fun buildLastStandingVictory(state: GameState, players: List<PlayerState>): GameState {
+        val site = ExpeditionSites.byId(state.siteId)
+        val survivor = players.firstOrNull { !it.isEliminated }
+            ?: players.maxWithOrNull(compareBy<PlayerState> { it.tileIndex }.thenBy { it.gold })
+            ?: return state
+        val bankGold = ((survivor.gold * 0.6f) + 120 * site.rewardMultiplier).toInt()
+        return state.copy(
+            players = players,
+            pendingCard = null,
+            eliminationMessage = null,
+            turnPhase = TurnPhase.VICTORY,
+            winnerId = survivor.id,
+            victoryByLastStanding = true,
+            matchGoldEarnedForBank = bankGold,
+            statusBanner = "${survivor.name} wins as the last explorer standing!",
+            recentLog = (listOf("🏆 ${survivor.name} won by survival! (+${bankGold}G banked)") + state.recentLog).take(12)
+        )
+    }
+
     fun finishTurn(state: GameState): GameState {
         val pending = state.pendingCard
         val players = state.players.toMutableList()
         val pIdx = state.activePlayerIndex
-        var current = players[pIdx]
+        val current = players[pIdx]
+        val wasElimNotice = state.turnPhase == TurnPhase.ELIMINATED_NOTICE
 
-        // Check Temple Victory after card bonuses pushed player to #60
-        if (current.tileIndex >= BoardGenerator.TOTAL_TILES && current.hearts > 0) {
+        // Check Temple Victory after card bonuses pushed an alive player to #100
+        if (!wasElimNotice && !current.isEliminated && current.tileIndex >= BoardGenerator.TOTAL_TILES && current.hearts > 0) {
             val site = ExpeditionSites.byId(state.siteId)
             val bankGold = ((current.gold * 0.6f) + 120 * site.rewardMultiplier).toInt()
             return state.copy(
                 pendingCard = null,
                 turnPhase = TurnPhase.VICTORY,
                 winnerId = current.id,
+                victoryByLastStanding = false,
                 matchGoldEarnedForBank = bankGold,
-                statusBanner = "${current.name} reached the Temple Heart!"
+                statusBanner = "${current.name} reached the Temple Heart!",
+                recentLog = (listOf("🏆 ${current.name} won the expedition! (+${bankGold}G banked)") + state.recentLog).take(12)
             )
         }
 
-        // Check 0-Heart Elimination & Respawn
-        if (current.hearts <= 0) {
-            val goldLost = current.gold / 2
-            val respawnTile = (current.tileIndex - 6).coerceAtLeast(0)
-            players[pIdx] = current.copy(
-                hearts = 2,
-                gold = current.gold - goldLost,
-                tileIndex = respawnTile,
-                statuses = emptyList()
-            )
-            val elimMsg = "${current.name} collapsed! Dropped ${goldLost}G & respawned at Tile #$respawnTile with 2 Hearts."
-            return state.copy(
-                players = players,
-                pendingCard = null,
-                eliminationMessage = elimMsg,
-                turnPhase = TurnPhase.ELIMINATED_NOTICE,
-                statusBanner = elimMsg,
-                recentLog = (listOf(elimMsg) + state.recentLog).take(12)
-            )
+        // Permanent 0-Heart Elimination (shows notice once; continuing from notice advances turns!)
+        if (!wasElimNotice && (current.hearts <= 0 || current.isEliminated)) {
+            return markPlayerEliminated(state, pIdx)
         }
 
-        // Extra turn keeps active player
-        if (pending?.grantsExtraTurn == true) {
+        // If only 1 (or 0) explorer remains alive after an elimination, declare Last Survivor Victory!
+        if (players.count { !it.isEliminated } <= 1) {
+            return buildLastStandingVictory(state, players)
+        }
+
+        // Extra turn keeps active alive player
+        if (!wasElimNotice && !current.isEliminated && pending?.grantsExtraTurn == true) {
             players[pIdx] = current.copy(preRollActionUsed = false, dashBonus = 0)
             return state.copy(
                 players = players,
@@ -1195,22 +1402,44 @@ object GameEngine {
             )
         }
 
-        // Advance to next explorer
-        val nextIdx = (pIdx + 1) % players.size
-        val newRound = if (nextIdx == 0) state.roundNumber + 1 else state.roundNumber
+        // Advance to next NON-ELIMINATED explorer, accurately detecting round wrap even if P0 is out
+        var nextIdx = (pIdx + 1) % players.size
+        var wrappedRound = nextIdx <= pIdx
+        var guard = 0
+        while (players[nextIdx].isEliminated && guard < players.size) {
+            val prev = nextIdx
+            nextIdx = (nextIdx + 1) % players.size
+            if (nextIdx <= prev) wrappedRound = true
+            guard++
+        }
+
+        // Safety fallback if everyone somehow ended up eliminated
+        if (players[nextIdx].isEliminated) {
+            return buildLastStandingVictory(state, players)
+        }
+
+        val newRound = if (wrappedRound) state.roundNumber + 1 else state.roundNumber
         var weather = state.weather
         var weatherLeft = state.weatherRoundsLeft
-        if (nextIdx == 0 && weatherLeft > 0) {
+        if (wrappedRound && weatherLeft > 0) {
             weatherLeft -= 1
             if (weatherLeft == 0) weather = GlobalWeather.CLEAR
         }
 
-        val obs = if (nextIdx == 0) {
+        val obs = if (wrappedRound) {
             state.obstructions.mapNotNull {
                 val r = it.turnsRemaining - 1
                 if (r > 0) it.copy(turnsRemaining = r) else null
             }
         } else state.obstructions
+
+        // Refresh tactical charges for ALL alive players every 4 rounds
+        if (wrappedRound && newRound % 4 == 0) {
+            aliveIndices(players).forEach { idx ->
+                val pl = players[idx]
+                players[idx] = pl.copy(tacticalCharges = (pl.tacticalCharges + 1).coerceAtMost(2))
+            }
+        }
 
         // Tick down active player's start-of-turn cooldowns & status effects
         var nextPlayer = players[nextIdx]
@@ -1223,17 +1452,19 @@ object GameEngine {
             val left = s.turnsRemaining - 1
             if (left > 0) s.copy(turnsRemaining = left) else null
         }
-        val refreshedCharges = if (nextIdx == 0 && newRound % 4 == 0) {
-            (nextPlayer.tacticalCharges + 1).coerceAtMost(2)
-        } else nextPlayer.tacticalCharges
 
         players[nextIdx] = nextPlayer.copy(
             statuses = tickedStatuses,
             activeCooldown = (nextPlayer.activeCooldown - 1).coerceAtLeast(0),
             dashBonus = 0,
-            preRollActionUsed = false,
-            tacticalCharges = refreshedCharges
+            preRollActionUsed = false
         )
+
+        val banner = if (players[nextIdx].isBot) {
+            "${players[nextIdx].name}'s turn$poisonNote — thinking..."
+        } else {
+            "${players[nextIdx].name}'s turn$poisonNote — Tap ROLL DICE!"
+        }
 
         return state.copy(
             players = players,
@@ -1246,42 +1477,60 @@ object GameEngine {
             eliminationMessage = null,
             adRerollUsedThisTurn = false,
             turnPhase = TurnPhase.PRE_ROLL,
-            statusBanner = "${players[nextIdx].name}'s turn$poisonNote — Tap ROLL DICE!"
+            statusBanner = banner
         )
     }
 
     fun chooseAiChoice(event: TileEvent, player: PlayerState): String {
         if (event.choices.isEmpty()) return ""
+        val tactical = player.botDifficulty == BotDifficulty.TACTICAL
         return when (event.id) {
+            "B01" -> if (player.tileIndex < 35 && tactical) "swap" else "gold"
+            "B06" -> when {
+                player.hearts <= 1 -> "heal" // never suicide-dash at 1 heart
+                player.hearts >= 3 && tactical -> "dash"
+                else -> "heal"
+            }
+            "B10" -> if (player.gold >= 70 && tactical) "steal" else "skip"
+            "B12" -> if (tactical) "risk" else "safe"
+            "B13" -> if (tactical) "rain" else "sun"
+            "B16" -> if ((player.inventory.isNotEmpty() || player.gold >= 50) && tactical) "extra" else "pass"
+            "B17" -> if (player.hasItem(ItemType.AMULET) || (tactical && player.hearts >= 3)) "curse" else "walk"
             "B22" -> "emerald"
-            "B01" -> if (player.tileIndex < 30 && player.botDifficulty == BotDifficulty.TACTICAL) "swap" else "gold"
-            "B06" -> if (player.hearts >= 3) "dash" else "heal"
-            "B12" -> if (player.botDifficulty == BotDifficulty.TACTICAL) "risk" else "safe"
-            "B17" -> if (player.hasItem(ItemType.AMULET) || player.hearts >= 3) "curse" else "walk"
+            "B23" -> if (tactical && player.tileIndex < 80) "pull" else "push"
+            "B25" -> "left" // Jade Tablet has 70% favorable odds
             else -> event.choices.first().id
         }
     }
 
     fun findSmartTrapTile(state: GameState, actor: PlayerState): Int {
         val rivalAhead = state.players
-            .filter { it.id != actor.id && it.tileIndex < BoardGenerator.TOTAL_TILES - 2 }
+            .filter { it.id != actor.id && !it.isEliminated && it.tileIndex < BoardGenerator.TOTAL_TILES - 2 }
             .maxByOrNull { it.tileIndex }
         val base = if (rivalAhead != null) rivalAhead.tileIndex + 3 else actor.tileIndex + 5
         return base.coerceIn(2, BoardGenerator.TOTAL_TILES - 2)
     }
 
     fun decideAiPreRollAction(state: GameState, bot: PlayerState): Triple<TacticalActionType, Int?, Int?>? {
-        if (bot.preRollActionUsed || bot.tacticalCharges <= 0 && bot.gold < 75) return null
+        if (bot.isEliminated || bot.preRollActionUsed) return null
+        val hasCharge = bot.tacticalCharges > 0
+        if (!hasCharge && bot.gold < TacticalActionType.SET_TRAP.goldCost) return null
         if (bot.botDifficulty == BotDifficulty.EASY && Random.nextFloat() < 0.65f) return null
-        if (Random.nextFloat() < 0.35f) return null
+        if (Random.nextFloat() < 0.40f) return null
 
-        val leader = state.players.filter { it.id != bot.id }.maxByOrNull { it.tileIndex }
+        val leader = state.players
+            .filter { it.id != bot.id && !it.isEliminated }
+            .maxByOrNull { it.tileIndex }
+            ?: return null
+
+        val canBackstab = hasCharge || bot.gold >= TacticalActionType.BACKSTAB.goldCost
+        val canObstruct = hasCharge || bot.gold >= TacticalActionType.OBSTRUCT.goldCost
         return when {
-            leader != null && leader.tileIndex > bot.tileIndex + 4 && Random.nextBoolean() ->
+            canBackstab && leader.tileIndex > bot.tileIndex + 4 && Random.nextBoolean() ->
                 Triple(TacticalActionType.BACKSTAB, leader.id, null)
-            leader != null && Random.nextFloat() < 0.6f ->
+            Random.nextFloat() < 0.6f ->
                 Triple(TacticalActionType.SET_TRAP, null, findSmartTrapTile(state, bot))
-            leader != null ->
+            canObstruct ->
                 Triple(TacticalActionType.OBSTRUCT, leader.id, (leader.tileIndex + 2).coerceIn(1, BoardGenerator.TOTAL_TILES - 2))
             else -> null
         }

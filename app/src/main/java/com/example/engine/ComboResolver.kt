@@ -241,6 +241,17 @@ object ComboResolver {
             )
         }
 
+        // 19. Compass Guidance: Compass + SHORTCUT or CHART tile
+        if (player.hasItem(ItemType.COMPASS) && ("SHORTCUT" in tags || "CHART" in tags)) {
+            results += ComboTriggerResult(
+                name = "True North!",
+                description = "Compass charts a cleaner trail: +2 bonus tiles!",
+                sourceLabel = "Compass",
+                targetLabel = "Shortcut/Chart",
+                bonusTiles = 2
+            )
+        }
+
         return results
     }
 }

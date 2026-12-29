@@ -148,7 +148,7 @@ object TileEventRegistry {
             setOf("WEATHER", "CHOICE"), EventEffectType.CHOICE_ONLY, 2, sfxKey = "weather_thunder",
             choices = listOf(
                 EventChoice("sun", "Summon Sunlit", "Gain Shield & +30G"),
-                EventChoice("rain", "Summon Monsoon", "Slow leader 1 turn", isRisky = true)
+                EventChoice("rain", "Summon Monsoon", "Slow all rivals 1 turn", isRisky = true)
             ),
             rarity = CardRarity.RARE, artResName = "img_event_totem"
         ),

@@ -52,6 +52,7 @@ import com.example.ui.components.EventCardModal
 import com.example.ui.components.HowToPlayDialog
 import com.example.ui.components.JewelActionButton
 import com.example.ui.components.MatchLogDialog
+import com.example.ui.components.PlayerInspectDialog
 import com.example.ui.components.SettingsDialog
 import com.example.ui.components.TacticsActionDialog
 import com.example.ui.screens.LobbyScreen
@@ -119,8 +120,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (gForce > 2.35f && now - lastShakeTime > 1200L) {
             lastShakeTime = now
             val ui = viewModel.uiState.value
-            if (ui.screen == AppScreen.GAME && ui.gameState.turnPhase == TurnPhase.PRE_ROLL &&
-                ui.gameState.activePlayer?.isBot == false
+            if (ui.screen == AppScreen.GAME &&
+                ui.gameState.turnPhase == TurnPhase.PRE_ROLL &&
+                !ui.isDiceRolling &&
+                !ui.isAnimatingMove &&
+                ui.gameState.activePlayer?.isBot == false &&
+                ui.gameState.activePlayer?.isEliminated == false
             ) {
                 viewModel.rollDice()
             }
@@ -141,6 +146,7 @@ fun EmeraldWildsApp(
     // Proper Back navigation across custom screen states
     BackHandler(enabled = uiState.screen != AppScreen.TITLE) {
         when {
+            uiState.inspectedPlayerId != null -> viewModel.inspectPlayer(null)
             uiState.showTacticsSheet -> viewModel.setTacticsSheetVisible(false)
             uiState.showSettingsDialog -> viewModel.setSettingsVisible(false)
             uiState.showHowToPlayDialog -> viewModel.setHowToPlayVisible(false)
@@ -188,7 +194,9 @@ fun EmeraldWildsApp(
                     onOpenTactics = { viewModel.setTacticsSheetVisible(true) },
                     onUseAbility = viewModel::triggerActiveAbility,
                     onOpenMenu = { viewModel.setPauseMenuVisible(true) },
-                    onOpenLog = { viewModel.setMatchLogVisible(true) }
+                    onOpenLog = { viewModel.setMatchLogVisible(true) },
+                    onCycleSpeed = viewModel::cycleGameSpeed,
+                    onInspectPlayer = viewModel::inspectPlayer
                 )
 
                 AppScreen.VICTORY -> VictoryScreen(
@@ -215,16 +223,17 @@ fun EmeraldWildsApp(
                     isChoiceMode = gs.turnPhase == TurnPhase.CHOICE_PENDING,
                     isBotTurn = actor?.isBot == true,
                     adRerollUsed = gs.adRerollUsedThisTurn,
-                    onSelectChoice = viewModel::selectEventChoice,
+                    onSelectChoice = { choiceId -> viewModel.selectEventChoice(choiceId) },
                     onWatchAdReroll = onWatchAdReroll,
-                    onContinue = viewModel::continueFromCard
+                    onContinue = { viewModel.continueFromCard() }
                 )
             }
 
             if (gs.turnPhase == TurnPhase.ELIMINATED_NOTICE && gs.eliminationMessage != null) {
                 EliminationModal(
                     message = gs.eliminationMessage,
-                    onContinue = viewModel::continueFromCard
+                    isBotTurn = actor?.isBot == true,
+                    onContinue = { viewModel.continueFromCard() }
                 )
             }
 
@@ -234,6 +243,15 @@ fun EmeraldWildsApp(
                     onExecute = viewModel::useTacticalAction,
                     onDismiss = { viewModel.setTacticsSheetVisible(false) }
                 )
+            }
+
+            uiState.inspectedPlayerId?.let { pid ->
+                gs.players.firstOrNull { it.id == pid }?.let { target ->
+                    PlayerInspectDialog(
+                        player = target,
+                        onDismiss = { viewModel.inspectPlayer(null) }
+                    )
+                }
             }
 
             if (uiState.showPauseMenu) {
@@ -256,10 +274,12 @@ fun EmeraldWildsApp(
             SettingsDialog(
                 progress = progress,
                 exactRoll = uiState.exactRollRequired,
+                gameSpeed = uiState.gameSpeed,
                 onToggleMusic = { viewModel.updateAudioSettings(music = it) },
                 onToggleSfx = { viewModel.updateAudioSettings(sfx = it) },
                 onToggleHaptics = { viewModel.updateAudioSettings(haptics = it) },
                 onToggleExactRoll = viewModel::toggleExactRoll,
+                onSelectSpeed = viewModel::setGameSpeed,
                 onDismiss = { viewModel.setSettingsVisible(false) }
             )
         }
@@ -271,6 +291,7 @@ fun EmeraldWildsApp(
         if (uiState.showMatchLogDialog) {
             MatchLogDialog(
                 logs = uiState.gameState.recentLog,
+                players = uiState.gameState.players,
                 onDismiss = { viewModel.setMatchLogVisible(false) }
             )
         }

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
@@ -10,7 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.foundation.Image
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,17 +35,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Casino
-import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MonetizationOn
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,18 +61,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -75,6 +80,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ads.AdaptiveBannerSlot
 import com.example.domain.model.ExpeditionSites
+import com.example.domain.model.GameSpeed
+import com.example.domain.model.GlobalWeather
 import com.example.domain.model.PlayerState
 import com.example.domain.model.StatusType
 import com.example.domain.model.TurnPhase
@@ -82,21 +89,21 @@ import com.example.engine.BoardGenerator
 import com.example.ui.MainUiState
 import com.example.ui.components.CarvedWoodPanel
 import com.example.ui.components.ExplorerAvatarBadge
-import com.example.ui.components.IvoryDieFace
 import com.example.ui.components.JewelActionButton
 import com.example.ui.components.VerticalTrailBoard
 import com.example.ui.components.VfxBurstOverlay
+import com.example.ui.components.WoodenDiceTray
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CarvedBronze
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldGlow
-import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.MahoganyDark
 import com.example.ui.theme.MahoganyLight
 import com.example.ui.theme.MahoganyMid
 import com.example.ui.theme.ParchmentLight
 import com.example.ui.theme.ParchmentMid
 import com.example.ui.theme.RubyHazard
+import com.example.ui.theme.SapphireWild
 import com.example.ui.theme.TrapViolet
 import kotlin.math.cos
 import kotlin.math.exp
@@ -104,13 +111,13 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Approved Adventure Board HUD Layout:
- * - Single compact top wooden player bar (Settings, 2–6 circular portraits + hearts + gold, Trophy/Log)
- * - Slim floating Zone / Tile / Weather banner over full-bleed 100-tile 4-zone vertical scrolling S-curve map
- * - 250ms damped screen shake on Hazards, Traps, Backstabs & Quakes
- * - Compact Ability / Tactics / Gear strip
- * - Carved bottom dock with mahogany felt dice tray, large emerald-and-gold ROLL DICE button, CARDS & LOG buttons
- * - 50dp AdMob Adaptive Banner safe zone anchored cleanly at the very bottom
+ * Adventure Board HUD Layout:
+ * - Compact top wooden player bar with auto-scroll, names, tile #, leader crown, bot/status dots & OUT state
+ * - Slim floating Round / Site / Tile / Weather pill + live Speed toggle (1x / 1.5x / 2x)
+ * - Readable live Status Ticker displaying turn updates, roll totals, modifiers, traps & bot actions
+ * - Full-bleed 100-tile 4-zone vertical scrolling S-curve map with smooth parabolic hop physics
+ * - Compact Ability / Tactics / clickable Gear & Status strip
+ * - Carved bottom dock with Party button, spring-animated WoodenDiceTray, ROLL DICE button & Log
  */
 @Composable
 fun MainBoardScreen(
@@ -119,19 +126,26 @@ fun MainBoardScreen(
     onOpenTactics: () -> Unit,
     onUseAbility: () -> Unit,
     onOpenMenu: () -> Unit,
-    onOpenLog: () -> Unit
+    onOpenLog: () -> Unit,
+    onCycleSpeed: () -> Unit = {},
+    onInspectPlayer: (Int) -> Unit = {}
 ) {
     val gs = uiState.gameState
     val site = ExpeditionSites.byId(gs.siteId)
     val actor = gs.activePlayer
-    val canHumanAct = actor != null && !actor.isBot && gs.turnPhase == TurnPhase.PRE_ROLL && !uiState.isDiceRolling
+    val canHumanAct = actor != null &&
+        !actor.isBot &&
+        !actor.isEliminated &&
+        gs.turnPhase == TurnPhase.PRE_ROLL &&
+        !uiState.isDiceRolling &&
+        !uiState.isAnimatingMove
 
-    // 250ms damped screen shake triggered by Hazards, Traps, Backstabs, or Quakes
+    // Damped screen shake triggered by Hazards, Traps, Backstabs, Eliminations, or Quakes
     val shakeProgress = remember { Animatable(0f) }
     LaunchedEffect(gs.shakeTriggerId) {
         if (gs.shakeTriggerId != 0L) {
             shakeProgress.snapTo(0f)
-            shakeProgress.animateTo(1f, animationSpec = tween(durationMillis = 280))
+            shakeProgress.animateTo(1f, animationSpec = tween(durationMillis = 300))
         }
     }
     val shakeAmplitude = if (shakeProgress.value in 0.001f..0.999f) {
@@ -150,12 +164,13 @@ fun MainBoardScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            // 1. TOP WOODEN PLAYER HUD BAR (2–6 players)
+            // 1. TOP WOODEN PLAYER HUD BAR (2–6 players, clickable to inspect)
             TopPlayerHudBar(
                 players = gs.players,
                 activePlayerId = actor?.id,
                 onOpenMenu = onOpenMenu,
-                onOpenLog = onOpenLog
+                onOpenLog = onOpenLog,
+                onInspectPlayer = onInspectPlayer
             )
 
             // 2. FULL-BLEED 100-TILE VERTICAL SCROLLING S-CURVE BOARD
@@ -170,54 +185,145 @@ fun MainBoardScreen(
                     site = site,
                     hoppingPlayerId = uiState.hoppingPlayerId,
                     hopBounceFraction = uiState.hopBounceFraction,
+                    pawnHopAnim = uiState.pawnHopAnim,
+                    pawnTileOverrides = uiState.pawnTileOverrides,
+                    trailTiles = uiState.trailTiles,
+                    targetBeaconTile = uiState.targetBeaconTile,
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Slim Floating Zone / Tile / Weather Pill
-                Row(
+                // Top Overlay Column: Floating Info Pill + Speed Chip + Live Status Banner Ticker
+                Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 6.dp, start = 10.dp, end = 10.dp)
-                        .shadow(6.dp, RoundedCornerShape(14.dp))
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Brush.horizontalGradient(listOf(MahoganyDark.copy(alpha = 0.94f), MahoganyMid.copy(alpha = 0.94f))))
-                        .border(1.3.dp, BrightGold.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, start = 8.dp, end = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Explore,
-                        contentDescription = null,
-                        tint = BrightGold,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "${site.shortName.uppercase()} • TILE ${actor?.tileIndex ?: 0}/${BoardGenerator.TOTAL_TILES}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BrightGold,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(12.dp)
-                            .background(CarvedBronze)
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.WbSunny,
-                            contentDescription = null,
-                            tint = site.templeGlow,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = if (gs.weatherRoundsLeft > 0) "${gs.weather.displayName}(${gs.weatherRoundsLeft})" else gs.weather.displayName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ParchmentLight,
-                            maxLines = 1
-                        )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val weatherIcon = when (gs.weather) {
+                            GlobalWeather.SUNLIT -> Icons.Rounded.WbSunny
+                            GlobalWeather.MONSOON -> Icons.Rounded.WaterDrop
+                            GlobalWeather.ECLIPSE -> Icons.Rounded.NightsStay
+                            GlobalWeather.CLEAR -> Icons.Rounded.Air
+                        }
+                        val weatherTint = when (gs.weather) {
+                            GlobalWeather.SUNLIT -> BrightGold
+                            GlobalWeather.MONSOON -> SapphireWild
+                            GlobalWeather.ECLIPSE -> RubyHazard
+                            GlobalWeather.CLEAR -> site.templeGlow
+                        }
+                        Row(
+                            modifier = Modifier
+                                .shadow(6.dp, RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Brush.horizontalGradient(listOf(MahoganyDark.copy(alpha = 0.94f), MahoganyMid.copy(alpha = 0.94f))))
+                                .border(1.3.dp, BrightGold.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Explore,
+                                contentDescription = null,
+                                tint = BrightGold,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "RD ${gs.roundNumber} • ${actor?.let { it.tileIndex } ?: 0}/${BoardGenerator.TOTAL_TILES}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BrightGold,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(12.dp)
+                                    .background(CarvedBronze)
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Icon(
+                                    imageVector = weatherIcon,
+                                    contentDescription = gs.weather.displayName,
+                                    tint = weatherTint,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = if (gs.weatherRoundsLeft > 0) "${gs.weather.displayName}(${gs.weatherRoundsLeft})" else gs.weather.displayName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ParchmentLight,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        // Compact live speed toggle chip (1x / 1.5x / 2x)
+                        Row(
+                            modifier = Modifier
+                                .shadow(6.dp, RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MahoganyDark.copy(alpha = 0.94f))
+                                .border(
+                                    width = 1.2.dp,
+                                    color = if (uiState.gameSpeed == GameSpeed.NORMAL) CarvedBronze else EmeraldGlow,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable(onClick = onCycleSpeed)
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .testTag("speed_toggle_chip"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Speed,
+                                contentDescription = "Toggle game speed",
+                                tint = if (uiState.gameSpeed == GameSpeed.NORMAL) BrightGold else EmeraldGlow,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = uiState.gameSpeed.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (uiState.gameSpeed == GameSpeed.NORMAL) BrightGold else EmeraldGlow,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
+                    // Live Turn / Roll / Bot Action Ticker Banner
+                    if (gs.statusBanner.isNotBlank()) {
+                        AnimatedContent(
+                            targetState = gs.statusBanner,
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                            label = "status_ticker"
+                        ) { banner ->
+                            Box(
+                                modifier = Modifier
+                                    .shadow(4.dp, RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.Black.copy(alpha = 0.72f))
+                                    .border(
+                                        1.dp,
+                                        (actor?.explorer?.accentColor ?: CarvedBronze).copy(alpha = 0.75f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = banner,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ParchmentLight,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -234,7 +340,7 @@ fun MainBoardScreen(
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 42.dp)
+                        .padding(top = 74.dp)
                 ) {
                     gs.activeVfx?.let { vfx ->
                         Box(
@@ -254,7 +360,7 @@ fun MainBoardScreen(
                 }
             }
 
-            // 3. SLIM ACTIVE ABILITY / TACTICS / GEAR STRIP
+            // 3. SLIM ACTIVE ABILITY / TACTICS / CLICKABLE GEAR & STATUS STRIP
             if (actor != null) {
                 Row(
                     modifier = Modifier
@@ -326,36 +432,61 @@ fun MainBoardScreen(
 
                     CarvedWoodPanel(
                         cornerRadius = 10.dp,
-                        borderColor = CarvedBronze.copy(alpha = 0.7f),
+                        borderColor = if (actor.statuses.isNotEmpty()) EmeraldGlow.copy(alpha = 0.8f) else CarvedBronze.copy(alpha = 0.7f),
                         contentPadding = PaddingValues(horizontal = 7.dp, vertical = 5.dp),
-                        modifier = Modifier.weight(0.85f)
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .clickable { onInspectPlayer(actor.id) }
+                            .testTag("active_gear_button")
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                            Text("GEAR ${actor.inventory.size}/3", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = BrightGold)
                             Text(
-                                text = actor.statuses.firstOrNull()?.type?.displayName
-                                    ?: actor.inventory.firstOrNull()?.displayName
-                                    ?: "RD ${gs.roundNumber}",
+                                text = "GEAR ${actor.inventory.size}/3",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 9.sp,
-                                color = ParchmentLight,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = BrightGold
                             )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                actor.statuses.take(2).forEach { st ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (st.type.isBuff) EmeraldGlow else RubyHazard)
+                                    )
+                                }
+                                Text(
+                                    text = when {
+                                        actor.inventory.isNotEmpty() -> actor.inventory.joinToString("·") { it.displayName.take(3) }
+                                        actor.statuses.isNotEmpty() -> actor.statuses.first().type.displayName
+                                        else -> "VIEW"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 9.sp,
+                                    color = ParchmentLight,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // 4. CARVED BOTTOM CONTROL DOCK (Cards + Mahogany Dice Tray + ROLL DICE + Log)
+            // 4. CARVED BOTTOM CONTROL DOCK (Party + WoodenDiceTray + ROLL DICE + Log)
             BottomDiceDock(
                 actor = actor,
                 die1 = gs.die1,
                 die2 = gs.die2,
+                lastRollTotal = gs.lastRollTotal,
                 isRolling = uiState.isDiceRolling,
+                isMoving = uiState.isAnimatingMove,
                 canRoll = canHumanAct,
                 onRollDice = onRollDice,
-                onOpenTactics = onOpenTactics,
+                onOpenParty = { actor?.let { onInspectPlayer(it.id) } ?: onOpenTactics() },
                 onOpenLog = onOpenLog
             )
 
@@ -370,21 +501,36 @@ private fun TopPlayerHudBar(
     players: List<PlayerState>,
     activePlayerId: Int?,
     onOpenMenu: () -> Unit,
-    onOpenLog: () -> Unit
+    onOpenLog: () -> Unit,
+    onInspectPlayer: (Int) -> Unit
 ) {
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val leaderTile = players.filter { !it.isEliminated }.maxOfOrNull { it.tileIndex } ?: -1
+
+    // Automatically scroll active player chip into view in 4–6 player matches
+    LaunchedEffect(activePlayerId, players.size) {
+        val activeIdx = players.indexOfFirst { it.id == activePlayerId }
+        if (activeIdx >= 0) {
+            val approxItemWidthPx = with(density) { 80.dp.toPx() }
+            val targetPx = ((activeIdx - 1) * approxItemWidthPx).roundToInt().coerceAtLeast(0)
+            scrollState.animateScrollTo(targetPx.coerceAtMost(scrollState.maxValue))
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(Brush.verticalGradient(listOf(MahoganyLight, MahoganyMid, MahoganyDark)))
             .border(width = 1.5.dp, color = CarvedBronze)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         IconButton(
             onClick = onOpenMenu,
             modifier = Modifier
-                .size(48.dp)
+                .size(44.dp)
                 .clip(CircleShape)
                 .background(MahoganyDark.copy(alpha = 0.75f))
                 .border(1.2.dp, BrightGold.copy(alpha = 0.7f), CircleShape)
@@ -394,58 +540,126 @@ private fun TopPlayerHudBar(
                 imageVector = Icons.Rounded.Settings,
                 contentDescription = stringResource(R.string.cd_menu),
                 tint = BrightGold,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
 
-        // Scrollable Row accommodating 2–6 explorer medallions cleanly
         Row(
             modifier = Modifier
                 .weight(1f)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                .horizontalScroll(scrollState),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
             players.forEach { player ->
-                val isActive = player.id == activePlayerId
+                val isActive = player.id == activePlayerId && !player.isEliminated
+                val isLeader = !player.isEliminated && leaderTile > 0 && player.tileIndex == leaderTile
+                val chipAlpha = if (player.isEliminated) 0.52f else 1f
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isActive) EmeraldDeep.copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.25f))
+                        .alpha(chipAlpha)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            when {
+                                player.isEliminated -> Color(0xFF2B1313)
+                                isActive -> EmeraldDeep.copy(alpha = 0.85f)
+                                else -> Color.Black.copy(alpha = 0.28f)
+                            }
+                        )
                         .border(
                             width = if (isActive) 2.dp else 1.dp,
-                            color = if (isActive) BrightGold else CarvedBronze.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(12.dp)
+                            color = when {
+                                player.isEliminated -> RubyHazard.copy(alpha = 0.7f)
+                                isActive -> BrightGold
+                                else -> CarvedBronze.copy(alpha = 0.6f)
+                            },
+                            shape = RoundedCornerShape(11.dp)
                         )
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .clickable { onInspectPlayer(player.id) }
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
                         .testTag(if (isActive) "hud_active_player" else "hud_player_${player.id}")
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (isLeader) {
+                            Icon(
+                                imageVector = Icons.Rounded.WorkspacePremium,
+                                contentDescription = "Leader",
+                                tint = BrightGold,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                        Text(
+                            text = player.name.take(6),
+                            fontSize = 8.sp,
+                            color = if (player.isEliminated) Color(0xFFFFA0A0) else if (isActive) BrightGold else ParchmentLight,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+
                     Box(contentAlignment = Alignment.BottomEnd) {
                         ExplorerAvatarBadge(
                             explorer = player.explorer,
-                            size = 36.dp,
+                            size = 32.dp,
                             isActive = isActive
                         )
-                        // Mini heart badge
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(MahoganyDark)
-                                .border(0.8.dp, RubyHazard, RoundedCornerShape(6.dp))
-                                .padding(horizontal = 3.dp, vertical = 0.dp)
-                        ) {
-                            Icon(Icons.Rounded.Favorite, contentDescription = null, tint = RubyHazard, modifier = Modifier.size(8.dp))
-                            Text("${player.hearts}", fontSize = 8.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                        // Mini status dot on top-right of avatar
+                        if (!player.isEliminated && player.statuses.isNotEmpty()) {
+                            val hasDebuff = player.statuses.any { !it.type.isBuff }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(if (hasDebuff) RubyHazard else EmeraldGlow)
+                                    .border(1.dp, MahoganyDark, CircleShape)
+                            )
+                        }
+                        if (player.isEliminated) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xDD7A1414))
+                                    .padding(horizontal = 3.dp, vertical = 0.dp)
+                            ) {
+                                Text("OUT", fontSize = 7.sp, color = Color.White, fontWeight = FontWeight.ExtraBold)
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(MahoganyDark)
+                                    .border(0.8.dp, RubyHazard, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 3.dp, vertical = 0.dp)
+                            ) {
+                                Icon(Icons.Rounded.Favorite, contentDescription = null, tint = RubyHazard, modifier = Modifier.size(7.dp))
+                                Text("${player.hearts}", fontSize = 7.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Icon(Icons.Rounded.MonetizationOn, contentDescription = null, tint = BrightGold, modifier = Modifier.size(9.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "#${player.tileIndex}",
+                            fontSize = 8.sp,
+                            color = siteTileAccent(player.isEliminated, isActive),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        Icon(Icons.Rounded.MonetizationOn, contentDescription = null, tint = BrightGold, modifier = Modifier.size(8.dp))
                         Text(
                             text = "${player.gold}",
-                            fontSize = 9.sp,
-                            color = if (isActive) BrightGold else ParchmentLight,
+                            fontSize = 8.sp,
+                            color = if (isActive) BrightGold else ParchmentMid,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
@@ -457,20 +671,26 @@ private fun TopPlayerHudBar(
         IconButton(
             onClick = onOpenLog,
             modifier = Modifier
-                .size(48.dp)
+                .size(44.dp)
                 .clip(CircleShape)
                 .background(MahoganyDark.copy(alpha = 0.75f))
                 .border(1.2.dp, BrightGold.copy(alpha = 0.7f), CircleShape)
                 .testTag("board_log_button")
         ) {
             Icon(
-                imageVector = Icons.Rounded.EmojiEvents,
-                contentDescription = stringResource(R.string.cd_cards),
+                imageVector = Icons.Rounded.Leaderboard,
+                contentDescription = "Standings and expedition log",
                 tint = BrightGold,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
     }
+}
+
+private fun siteTileAccent(isEliminated: Boolean, isActive: Boolean): Color = when {
+    isEliminated -> Color(0xFFFF8A80)
+    isActive -> EmeraldGlow
+    else -> ParchmentLight
 }
 
 @Composable
@@ -478,10 +698,12 @@ private fun BottomDiceDock(
     actor: PlayerState?,
     die1: Int,
     die2: Int,
+    lastRollTotal: Int,
     isRolling: Boolean,
+    isMoving: Boolean,
     canRoll: Boolean,
     onRollDice: () -> Unit,
-    onOpenTactics: () -> Unit,
+    onOpenParty: () -> Unit,
     onOpenLog: () -> Unit
 ) {
     val pulse = rememberInfiniteTransition(label = "dock_roll_pulse")
@@ -502,49 +724,29 @@ private fun BottomDiceDock(
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         DockSideButton(
-            icon = Icons.Rounded.Style,
-            label = "CARDS",
-            onClick = onOpenTactics,
+            icon = Icons.Rounded.Groups,
+            label = "INFO",
+            onClick = onOpenParty,
             modifier = Modifier.testTag("dock_cards_button")
         )
 
-        // Carved Mahogany Red-Felt Dice Tray
-        Box(
+        // Upgraded Carved Mahogany Dice Tray with spring physics, 1 DIE badge & roll total chip!
+        WoodenDiceTray(
+            die1 = die1,
+            die2 = die2,
+            isRolling = isRolling,
+            enabled = canRoll,
+            onRollClick = onRollDice,
+            dieSize = 34.dp,
+            lastRollTotal = lastRollTotal,
             modifier = Modifier
                 .weight(1.05f)
                 .height(64.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.5.dp, CarvedBronze, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(R.drawable.ui_dice_tray_wood),
-                contentDescription = "Dice Tray",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IvoryDieFace(
-                    value = die1.coerceIn(1, 6),
-                    size = 34.dp,
-                    modifier = Modifier.rotate(if (isRolling) -22f else -6f)
-                )
-                if (die2 > 0) {
-                    IvoryDieFace(
-                        value = die2.coerceIn(1, 6),
-                        size = 34.dp,
-                        modifier = Modifier.rotate(if (isRolling) 24f else 8f)
-                    )
-                }
-            }
-        }
+        )
 
-        // Giant Emerald-and-Gold ROLL DICE Button
         val label = when {
             isRolling -> "ROLLING..."
+            isMoving -> "MOVING..."
             actor?.isBot == true -> "${actor.name}..."
             else -> stringResource(R.string.action_roll_dice)
         }

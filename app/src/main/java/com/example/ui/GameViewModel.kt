@@ -12,8 +12,10 @@ import com.example.domain.model.AppScreen
 import com.example.domain.model.BotDifficulty
 import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.ExplorerType
+import com.example.domain.model.GameSpeed
 import com.example.domain.model.GameState
 import com.example.domain.model.LobbySeatConfig
+import com.example.domain.model.StatusType
 import com.example.domain.model.TacticalActionType
 import com.example.domain.model.TrapType
 import com.example.domain.model.TurnPhase
@@ -31,15 +33,33 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.random.Random
 
+data class PawnHopAnim(
+    val seqId: Long = System.nanoTime(),
+    val playerId: Int,
+    val fromTile: Int,
+    val toTile: Int,
+    val durationMs: Long,
+    val targetDestinationTile: Int? = null,
+    val trailTiles: List<Int> = emptyList(),
+    val isTeleport: Boolean = false
+)
+
 data class MainUiState(
     val screen: AppScreen = AppScreen.TITLE,
     val selectedSiteId: String = ExpeditionSites.EMERALD_CANOPY.id,
     val seats: List<LobbySeatConfig> = defaultSeats(),
     val exactRollRequired: Boolean = false,
+    val gameSpeed: GameSpeed = GameSpeed.NORMAL,
     val gameState: GameState = GameState(),
     val isDiceRolling: Boolean = false,
+    val isAnimatingMove: Boolean = false,
     val hoppingPlayerId: Int? = null,
     val hopBounceFraction: Float = 0f,
+    val pawnHopAnim: PawnHopAnim? = null,
+    val pawnTileOverrides: Map<Int, Int> = emptyMap(),
+    val trailTiles: List<Int> = emptyList(),
+    val targetBeaconTile: Int? = null,
+    val inspectedPlayerId: Int? = null,
     val showTacticsSheet: Boolean = false,
     val showSettingsDialog: Boolean = false,
     val showHowToPlayDialog: Boolean = false,
@@ -82,19 +102,35 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var botJob: Job? = null
+    private var turnAnimJob: Job? = null
     private var vfxClearJob: Job? = null
     private var popupsClearJob: Job? = null
     private var toastClearJob: Job? = null
+    private var cardMoveOriginByPlayer: Map<Int, Int> = emptyMap()
+    private var exactRollInitialized = false
 
     init {
         viewModelScope.launch {
             repository.ensureInitialized()
             repository.progressFlow.collect { progress ->
                 audio.updatePreferences(progress.musicEnabled, progress.sfxEnabled, progress.hapticsEnabled)
-                _uiState.update { it.copy(exactRollRequired = progress.exactRollDefault) }
+                if (!exactRollInitialized) {
+                    exactRollInitialized = true
+                    _uiState.update { it.copy(exactRollRequired = progress.exactRollDefault) }
+                }
             }
         }
         audio.setScene("menu", intense = false)
+    }
+
+    private fun scaled(baseMs: Long): Long =
+        (baseMs / _uiState.value.gameSpeed.speedFactor).toLong().coerceAtLeast(80L)
+
+    private fun cancelActiveMatchJobs() {
+        botJob?.cancel()
+        botJob = null
+        turnAnimJob?.cancel()
+        turnAnimJob = null
     }
 
     fun onHostResume() {
@@ -107,13 +143,30 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        cancelActiveMatchJobs()
         audio.release()
     }
 
     fun navigateTo(screen: AppScreen) {
         audio.playSfx("ui_tap")
-        botJob?.cancel()
-        _uiState.update { it.copy(screen = screen, showPauseMenu = false, showTacticsSheet = false) }
+        cancelActiveMatchJobs()
+        cardMoveOriginByPlayer = emptyMap()
+        _uiState.update {
+            it.copy(
+                screen = screen,
+                showPauseMenu = false,
+                showTacticsSheet = false,
+                inspectedPlayerId = null,
+                isDiceRolling = false,
+                isAnimatingMove = false,
+                hoppingPlayerId = null,
+                hopBounceFraction = 0f,
+                pawnHopAnim = null,
+                pawnTileOverrides = emptyMap(),
+                trailTiles = emptyList(),
+                targetBeaconTile = null
+            )
+        }
         when (screen) {
             AppScreen.TITLE, AppScreen.LOBBY -> audio.setScene("menu", intense = false)
             AppScreen.GAME -> {
@@ -239,6 +292,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.updateSettings(exactRollDefault = next) }
     }
 
+    fun setGameSpeed(speed: GameSpeed) {
+        audio.playSfx("ui_tap")
+        _uiState.update { it.copy(gameSpeed = speed) }
+        showToast("Game speed: ${speed.label}")
+    }
+
+    fun cycleGameSpeed() {
+        val next = _uiState.value.gameSpeed.next()
+        setGameSpeed(next)
+    }
+
     fun updateAudioSettings(music: Boolean? = null, sfx: Boolean? = null, haptics: Boolean? = null) {
         viewModelScope.launch {
             repository.updateSettings(musicEnabled = music, sfxEnabled = sfx, hapticsEnabled = haptics)
@@ -247,6 +311,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startNewExpedition() {
+        cancelActiveMatchJobs()
+        cardMoveOriginByPlayer = emptyMap()
         val state = _uiState.value
         val siteId = if (state.selectedSiteId in userProgress.value.unlockedSiteIds) {
             state.selectedSiteId
@@ -267,7 +333,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 gameState = newGame,
                 showPauseMenu = false,
                 showTacticsSheet = false,
-                isDiceRolling = false
+                inspectedPlayerId = null,
+                isDiceRolling = false,
+                isAnimatingMove = false,
+                hoppingPlayerId = null,
+                hopBounceFraction = 0f,
+                pawnHopAnim = null,
+                pawnTileOverrides = emptyMap(),
+                trailTiles = emptyList(),
+                targetBeaconTile = null
             )
         }
         scheduleBotIfNeeded()
@@ -280,6 +354,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(gameState = it.gameState.copy(turnPhase = TurnPhase.PRE_ROLL))
             } else it
         }
+    }
+
+    fun inspectPlayer(playerId: Int?) {
+        audio.playSfx("ui_tap")
+        _uiState.update { it.copy(inspectedPlayerId = playerId) }
     }
 
     fun setTacticsSheetVisible(visible: Boolean) {
@@ -315,7 +394,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         useCharge: Boolean = true
     ) {
         val current = _uiState.value.gameState
-        if (current.turnPhase != TurnPhase.PRE_ROLL) return
+        if (current.turnPhase != TurnPhase.PRE_ROLL || _uiState.value.isAnimatingMove) return
+        val beforeTiles = current.players.associate { it.id to it.tileIndex }
         val (updated, msg) = GameEngine.applyPreRollTacticalAction(
             current, action, targetPlayerId, targetTileIndex, trapType, useCharge
         )
@@ -328,7 +408,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
             audio.playSfx(sfx)
             audio.haptic(strong = action == TacticalActionType.BACKSTAB)
+            val movedRival = updated.players.firstOrNull { p ->
+                val old = beforeTiles[p.id] ?: p.tileIndex
+                old != p.tileIndex
+            }
             _uiState.update { it.copy(gameState = updated, showTacticsSheet = false) }
+            if (movedRival != null) {
+                val from = beforeTiles[movedRival.id] ?: movedRival.tileIndex
+                launchBriefPawnShift(movedRival.id, from, movedRival.tileIndex)
+            }
             scheduleVfxClear()
         }
         showToast(msg)
@@ -336,41 +424,81 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun triggerActiveAbility() {
         val current = _uiState.value.gameState
-        if (current.turnPhase != TurnPhase.PRE_ROLL) return
+        if (current.turnPhase != TurnPhase.PRE_ROLL || _uiState.value.isAnimatingMove) return
+        val beforeTiles = current.players.associate { it.id to it.tileIndex }
         val (updated, msg) = GameEngine.activateCharacterAbility(current)
         if (updated !== current) {
             audio.playSfx("ability_cast")
             audio.haptic(strong = true)
+            val moved = updated.players.firstOrNull { p ->
+                val old = beforeTiles[p.id] ?: p.tileIndex
+                old != p.tileIndex
+            }
             _uiState.update { it.copy(gameState = updated) }
+            if (moved != null) {
+                val from = beforeTiles[moved.id] ?: moved.tileIndex
+                launchBriefPawnShift(moved.id, from, moved.tileIndex)
+            }
             scheduleVfxClear()
         }
         showToast(msg)
     }
 
+    private fun launchBriefPawnShift(playerId: Int, fromTile: Int, toTile: Int) {
+        if (fromTile == toTile) return
+        turnAnimJob?.cancel()
+        turnAnimJob = viewModelScope.launch {
+            _uiState.update { it.copy(isAnimatingMove = true, pawnTileOverrides = mapOf(playerId to fromTile)) }
+            animateDisplacement(playerId, fromTile, toTile, isTeleport = abs(toTile - fromTile) > 6)
+            _uiState.update {
+                it.copy(
+                    isAnimatingMove = false,
+                    hoppingPlayerId = null,
+                    hopBounceFraction = 0f,
+                    pawnHopAnim = null,
+                    pawnTileOverrides = emptyMap(),
+                    trailTiles = emptyList(),
+                    targetBeaconTile = null
+                )
+            }
+        }
+    }
+
     fun rollDice() {
         val current = _uiState.value
-        if (current.isDiceRolling || current.gameState.turnPhase != TurnPhase.PRE_ROLL) return
+        if (current.isDiceRolling || current.isAnimatingMove || current.gameState.turnPhase != TurnPhase.PRE_ROLL) return
         val actor = current.gameState.activePlayer ?: return
+        if (actor.isEliminated || actor.hearts <= 0) return
 
-        viewModelScope.launch {
+        val playerIdx = current.gameState.activePlayerIndex
+        turnAnimJob?.cancel()
+        turnAnimJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isDiceRolling = true,
                     showTacticsSheet = false,
-                    gameState = it.gameState.copy(turnPhase = TurnPhase.ROLLING)
+                    trailTiles = emptyList(),
+                    targetBeaconTile = null,
+                    gameState = it.gameState.copy(
+                        turnPhase = TurnPhase.ROLLING,
+                        lastRollNote = "",
+                        statusBanner = "${actor.name} is rolling the dice..."
+                    )
                 )
             }
             audio.playSfx("dice_shake")
             audio.haptic(strong = false)
 
-            // Tumble animation cycling die faces smoothly
-            repeat(7) {
-                delay(75L)
+            // Decelerating tumble sequence mimicking ivory dice settling on felt (~890ms at 1x)
+            val tumbleDelays = listOf(55L, 58L, 62L, 68L, 76L, 86L, 98L, 112L, 128L, 145L)
+            val isSlowed = actor.hasStatus(StatusType.SLOWED)
+            tumbleDelays.forEach { stepMs ->
+                delay(scaled(stepMs))
                 _uiState.update { st ->
                     st.copy(
                         gameState = st.gameState.copy(
                             die1 = Random.nextInt(1, 7),
-                            die2 = if (actor.hasStatus(com.example.domain.model.StatusType.SLOWED)) 0 else Random.nextInt(1, 7)
+                            die2 = if (isSlowed) 0 else Random.nextInt(1, 7)
                         )
                     )
                 }
@@ -392,14 +520,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         die1 = outcome.die1,
                         die2 = outcome.die2,
                         lastRollTotal = outcome.totalMove,
+                        lastRollNote = outcome.note,
                         turnPhase = TurnPhase.MOVING,
                         statusBanner = moveBanner
                     )
                 )
             }
 
-            delay(220L)
-            animatePawnMovement(current.gameState.activePlayerIndex, outcome.totalMove)
+            // Hold so everyone can clearly read the dice result before the piece moves
+            delay(scaled(650L))
+            animatePawnMovement(playerIdx, outcome.totalMove)
         }
     }
 
@@ -409,7 +539,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val startTile = player.tileIndex
         val rawTarget = startTile + delta
 
-        // Build hop path honoring exact-roll bounce back at Tile #60
+        // Build hop path honoring exact-roll bounce back at Tile #100
         val hopPath = mutableListOf<Int>()
         if (delta > 0) {
             if (rawTarget > BoardGenerator.TOTAL_TILES && startState.exactRollRequired) {
@@ -425,25 +555,58 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             for (t in (startTile - 1) downTo end) hopPath.add(t)
         }
 
-        _uiState.update { it.copy(hoppingPlayerId = player.id) }
+        val finalBeacon = hopPath.lastOrNull()
+        val visited = mutableListOf(startTile)
+        var prevTile = startTile
         var trapTriggered = false
+        val hopDurationMs = scaled(320L)
 
-        hopPath.forEachIndexed { stepIdx, tilePos ->
-            val currentGs = _uiState.value.gameState
-            val players = currentGs.players.toMutableList()
-            players[playerIdx] = players[playerIdx].copy(tileIndex = tilePos)
-            _uiState.update {
-                it.copy(
-                    gameState = currentGs.copy(players = players),
+        _uiState.update {
+            it.copy(
+                isAnimatingMove = true,
+                hoppingPlayerId = player.id,
+                trailTiles = visited.toList(),
+                targetBeaconTile = finalBeacon
+            )
+        }
+
+        for ((stepIdx, tilePos) in hopPath.withIndex()) {
+            // Trigger smooth vsync parabolic hop from prevTile -> tilePos on the board canvas
+            _uiState.update { st ->
+                st.copy(
+                    pawnHopAnim = PawnHopAnim(
+                        playerId = player.id,
+                        fromTile = prevTile,
+                        toTile = tilePos,
+                        durationMs = hopDurationMs,
+                        targetDestinationTile = finalBeacon,
+                        trailTiles = visited.toList()
+                    ),
                     hopBounceFraction = 1f
                 )
             }
             audio.playSfx("pawn_hop", hopStep = stepIdx.coerceAtMost(8))
-            delay(85L)
-            _uiState.update { it.copy(hopBounceFraction = 0f) }
-            delay(75L)
+            delay(hopDurationMs)
 
-            // Check mid-hop traps or obstructions on landing step or any crossed step
+            // Commit landed step to GameState after visual arc finishes
+            val currentGs = _uiState.value.gameState
+            val players = currentGs.players.toMutableList()
+            players[playerIdx] = players[playerIdx].copy(tileIndex = tilePos)
+            visited.add(tilePos)
+            prevTile = tilePos
+            _uiState.update {
+                it.copy(
+                    gameState = currentGs.copy(players = players),
+                    hopBounceFraction = 0f,
+                    pawnHopAnim = null,
+                    trailTiles = visited.toList()
+                )
+            }
+
+            // Brief rhythmic beat between hops so each stone step reads clearly
+            delay(scaled(55L))
+
+            // Check mid-hop traps or obstructions
             val (checkedState, trapMsg) = GameEngine.checkTrapAndObstructionAt(_uiState.value.gameState, playerIdx, tilePos)
             if (trapMsg != null) {
                 audio.playSfx("trap_snap")
@@ -452,18 +615,50 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(gameState = checkedState) }
                 scheduleVfxClear()
                 trapTriggered = true
-                delay(420L)
-                if (tilePos != checkedState.players[playerIdx].tileIndex) return@forEachIndexed
+                delay(scaled(880L))
+
+                val afterTrapPlayer = checkedState.players[playerIdx]
+                // If Snare Trap pulled the player backward, animate the pullback & STOP remaining hops!
+                if (afterTrapPlayer.tileIndex != tilePos) {
+                    animateDisplacement(player.id, tilePos, afterTrapPlayer.tileIndex, isTeleport = false)
+                    break
+                }
+                // If Dart Trap reduced Hearts to 0, stop hopping immediately so they can't heal/win later!
+                if (afterTrapPlayer.hearts <= 0) {
+                    break
+                }
             }
         }
 
-        _uiState.update { it.copy(hoppingPlayerId = null, hopBounceFraction = 0f) }
-        if (trapTriggered) {
-            delay(180L)
+        // Clear hop state and hold briefly on the landed tile before flipping the Event Card
+        _uiState.update {
+            it.copy(
+                isAnimatingMove = false,
+                hoppingPlayerId = null,
+                hopBounceFraction = 0f,
+                pawnHopAnim = null,
+                trailTiles = emptyList(),
+                targetBeaconTile = null
+            )
         }
+        delay(scaled(if (trapTriggered) 420L else 560L))
 
-        val resolved = GameEngine.resolveTileLanding(_uiState.value.gameState)
-        _uiState.update { it.copy(gameState = resolved) }
+        val preCardState = _uiState.value.gameState
+        val preTiles = preCardState.players.associate { it.id to it.tileIndex }
+        val resolved = GameEngine.resolveTileLanding(preCardState)
+        // Defer visual pawn movement caused by non-choice card effects until after modal closes
+        val changedAfterCard = resolved.players.filter { p -> preTiles[p.id] != p.tileIndex }
+        cardMoveOriginByPlayer = if (changedAfterCard.isNotEmpty() && resolved.turnPhase == TurnPhase.RESOLVING_CARD) {
+            preTiles
+        } else {
+            emptyMap()
+        }
+        _uiState.update {
+            it.copy(
+                gameState = resolved,
+                pawnTileOverrides = if (cardMoveOriginByPlayer.isNotEmpty()) preTiles else emptyMap()
+            )
+        }
 
         // Dynamic sound feedback for landed event & combos
         resolved.pendingCard?.let { card ->
@@ -475,6 +670,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
             scheduleVfxClear()
         }
+        if (resolved.turnPhase == TurnPhase.ELIMINATED_NOTICE) {
+            audio.playSfx("heart_lose")
+            audio.haptic(strong = true)
+            scheduleVfxClear()
+        }
 
         if (resolved.turnPhase == TurnPhase.VICTORY) {
             recordMatchVictory(resolved)
@@ -484,12 +684,75 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun selectEventChoice(choiceId: String) {
+    private suspend fun animateDisplacement(playerId: Int, fromTile: Int, toTile: Int, isTeleport: Boolean) {
+        if (fromTile == toTile) return
+        if (isTeleport || abs(toTile - fromTile) > 6) {
+            val dur = scaled(650L)
+            _uiState.update {
+                it.copy(
+                    hoppingPlayerId = playerId,
+                    pawnHopAnim = PawnHopAnim(
+                        playerId = playerId,
+                        fromTile = fromTile,
+                        toTile = toTile,
+                        durationMs = dur,
+                        targetDestinationTile = toTile,
+                        isTeleport = true
+                    ),
+                    pawnTileOverrides = it.pawnTileOverrides + (playerId to toTile)
+                )
+            }
+            audio.playSfx("portal_warp")
+            delay(dur)
+        } else {
+            val step = if (toTile > fromTile) 1 else -1
+            var prev = fromTile
+            val dur = scaled(260L)
+            val path = mutableListOf(fromTile)
+            var t = fromTile + step
+            while (if (step > 0) t <= toTile else t >= toTile) {
+                _uiState.update {
+                    it.copy(
+                        hoppingPlayerId = playerId,
+                        pawnHopAnim = PawnHopAnim(
+                            playerId = playerId,
+                            fromTile = prev,
+                            toTile = t,
+                            durationMs = dur,
+                            targetDestinationTile = toTile,
+                            trailTiles = path.toList()
+                        ),
+                        pawnTileOverrides = it.pawnTileOverrides + (playerId to prev)
+                    )
+                }
+                audio.playSfx("pawn_hop", hopStep = path.size.coerceAtMost(8))
+                delay(dur)
+                path.add(t)
+                prev = t
+                t += step
+                delay(scaled(40L))
+            }
+        }
+    }
+
+    fun selectEventChoice(choiceId: String, fromBot: Boolean = false) {
         val current = _uiState.value.gameState
         if (current.turnPhase != TurnPhase.CHOICE_PENDING) return
+        if (current.activePlayer?.isBot == true && !fromBot) return
+
+        val preTiles = current.players.associate { it.id to it.tileIndex }
         val resolved = GameEngine.resolveChoiceCard(current, choiceId)
+        val changedAfterChoice = resolved.players.any { p -> preTiles[p.id] != p.tileIndex }
+        if (changedAfterChoice) {
+            cardMoveOriginByPlayer = preTiles
+        }
         audio.playSfx(if (resolved.pendingCard?.combos?.isNotEmpty() == true) "combo_trigger" else "card_flip")
-        _uiState.update { it.copy(gameState = resolved) }
+        _uiState.update {
+            it.copy(
+                gameState = resolved,
+                pawnTileOverrides = if (changedAfterChoice) preTiles else emptyMap()
+            )
+        }
         scheduleVfxClear()
         scheduleBotIfNeeded()
     }
@@ -497,11 +760,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun rerollCurrentCard() {
         val current = _uiState.value.gameState
         if (current.turnPhase != TurnPhase.RESOLVING_CARD || current.adRerollUsedThisTurn) return
+        if (current.activePlayer?.isBot == true) return
+        val baseTiles = current.pendingCard?.preEventSnapshot?.players?.associate { it.id to it.tileIndex }
+            ?: cardMoveOriginByPlayer.ifEmpty { current.players.associate { it.id to it.tileIndex } }
         val rerolled = GameEngine.rerollPendingCard(current)
         if (rerolled !== current) {
+            val changed = rerolled.players.any { p -> baseTiles[p.id] != p.tileIndex }
+            cardMoveOriginByPlayer = if (changed && rerolled.turnPhase == TurnPhase.RESOLVING_CARD) baseTiles else emptyMap()
             audio.playSfx("unlock_chime")
             audio.haptic(strong = true)
-            _uiState.update { it.copy(gameState = rerolled) }
+            _uiState.update {
+                it.copy(
+                    gameState = rerolled,
+                    pawnTileOverrides = if (cardMoveOriginByPlayer.isNotEmpty()) baseTiles else emptyMap()
+                )
+            }
             showToast("Card re-rolled into ${rerolled.pendingCard?.event?.title ?: "a new blessing"}!")
             scheduleVfxClear()
         }
@@ -511,25 +784,73 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         showToast(message)
     }
 
-    fun continueFromCard() {
-        val current = _uiState.value.gameState
+    fun continueFromCard(fromBot: Boolean = false) {
+        val ui = _uiState.value
+        val current = ui.gameState
         if (current.turnPhase != TurnPhase.RESOLVING_CARD && current.turnPhase != TurnPhase.ELIMINATED_NOTICE) return
-        audio.playSfx("ui_tap")
-        val next = GameEngine.finishTurn(current)
-        _uiState.update { it.copy(gameState = next) }
+        if (current.activePlayer?.isBot == true && !fromBot) return
+        if (ui.isAnimatingMove) return
 
-        if (next.turnPhase == TurnPhase.VICTORY) {
-            recordMatchVictory(next)
-        } else {
-            audio.setScene(next.siteId, next.isLateGameIntensity)
-            scheduleBotIfNeeded()
+        audio.playSfx("ui_tap")
+        val movedEntries = if (cardMoveOriginByPlayer.isNotEmpty() && current.turnPhase == TurnPhase.RESOLVING_CARD) {
+            current.players.mapNotNull { p ->
+                val old = cardMoveOriginByPlayer[p.id]
+                if (old != null && old != p.tileIndex) Triple(p.id, old, p.tileIndex) else null
+            }
+        } else emptyList()
+        cardMoveOriginByPlayer = emptyMap()
+
+        if (movedEntries.isEmpty()) {
+            val next = GameEngine.finishTurn(current)
+            _uiState.update { it.copy(gameState = next, pawnTileOverrides = emptyMap()) }
+            if (next.turnPhase == TurnPhase.VICTORY) {
+                recordMatchVictory(next)
+            } else {
+                audio.setScene(next.siteId, next.isLateGameIntensity)
+                scheduleBotIfNeeded()
+            }
+            return
+        }
+
+        // Dismiss modal first, animate every card-caused pawn movement visibly on the board, then advance turn!
+        val nextPreview = current.copy(pendingCard = null)
+        turnAnimJob?.cancel()
+        turnAnimJob = viewModelScope.launch {
+            _uiState.update { it.copy(isAnimatingMove = true, gameState = nextPreview) }
+            val multiMove = movedEntries.size > 1
+            movedEntries.forEach { (pid, fromTile, toTile) ->
+                animateDisplacement(pid, fromTile, toTile, isTeleport = multiMove || abs(toTile - fromTile) > 6)
+            }
+            delay(scaled(380L))
+            val next = GameEngine.finishTurn(_uiState.value.gameState)
+            _uiState.update {
+                it.copy(
+                    isAnimatingMove = false,
+                    hoppingPlayerId = null,
+                    hopBounceFraction = 0f,
+                    pawnHopAnim = null,
+                    pawnTileOverrides = emptyMap(),
+                    trailTiles = emptyList(),
+                    targetBeaconTile = null,
+                    gameState = next
+                )
+            }
+            if (next.turnPhase == TurnPhase.VICTORY) {
+                recordMatchVictory(next)
+            } else {
+                audio.setScene(next.siteId, next.isLateGameIntensity)
+                scheduleBotIfNeeded()
+            }
         }
     }
 
     private fun recordMatchVictory(gs: GameState) {
+        cancelActiveMatchJobs()
         audio.playSfx("victory_fanfare")
         audio.haptic(strong = true)
-        val winner = gs.players.firstOrNull { it.id == gs.winnerId } ?: gs.players.maxByOrNull { it.tileIndex }
+        val winner = gs.players.firstOrNull { it.id == gs.winnerId }
+            ?: gs.players.filter { !it.isEliminated }.maxByOrNull { it.tileIndex }
+            ?: gs.players.maxByOrNull { it.tileIndex }
         val totalCombos = gs.players.sumOf { it.stats.combosTriggered }
         val totalTraps = gs.players.sumOf { it.stats.trapsSprung }
 
@@ -549,7 +870,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
-        _uiState.update { it.copy(screen = AppScreen.VICTORY) }
+        _uiState.update {
+            it.copy(
+                screen = AppScreen.VICTORY,
+                pawnHopAnim = null,
+                pawnTileOverrides = emptyMap(),
+                trailTiles = emptyList(),
+                targetBeaconTile = null,
+                isAnimatingMove = false,
+                hoppingPlayerId = null
+            )
+        }
     }
 
     private fun scheduleBotIfNeeded() {
@@ -563,31 +894,65 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         botJob = viewModelScope.launch {
             when (gs.turnPhase) {
                 TurnPhase.PRE_ROLL -> {
-                    delay(650L)
+                    // If somehow an eliminated bot ever reached here, advance immediately
+                    if (actor.isEliminated || actor.hearts <= 0) {
+                        val next = GameEngine.finishTurn(_uiState.value.gameState)
+                        _uiState.update { it.copy(gameState = next) }
+                        if (next.turnPhase == TurnPhase.VICTORY) recordMatchVictory(next) else scheduleBotIfNeeded()
+                        return@launch
+                    }
+
+                    // Natural pause so players notice the turn handoff and camera glide
+                    delay(scaled(1150L))
+
                     // Consider bot active ability
-                    if (actor.activeCooldown == 0 && !actor.hasStatus(com.example.domain.model.StatusType.SILENCED) &&
-                        actor.botDifficulty == BotDifficulty.TACTICAL && Random.nextFloat() < 0.45f
+                    val freshActor = _uiState.value.gameState.activePlayer ?: return@launch
+                    if (freshActor.activeCooldown == 0 &&
+                        !freshActor.hasStatus(StatusType.SILENCED) &&
+                        freshActor.botDifficulty == BotDifficulty.TACTICAL &&
+                        Random.nextFloat() < 0.45f
                     ) {
                         triggerActiveAbility()
-                        delay(550L)
+                        delay(scaled(1350L))
+                        // Wait if Mapmaker's shortcut animated a pawn shift
+                        while (_uiState.value.isAnimatingMove) delay(80L)
                     }
+
                     // Consider bot tactical action (Trap / Backstab / Obstruct)
-                    val tactic = GameEngine.decideAiPreRollAction(_uiState.value.gameState, _uiState.value.gameState.activePlayer ?: actor)
+                    val gsAfterAbility = _uiState.value.gameState
+                    val tactic = GameEngine.decideAiPreRollAction(gsAfterAbility, gsAfterAbility.activePlayer ?: freshActor)
                     if (tactic != null) {
                         useTacticalAction(tactic.first, tactic.second, tactic.third, TrapType.entries.random())
-                        delay(600L)
+                        delay(scaled(1450L))
+                        while (_uiState.value.isAnimatingMove) delay(80L)
                     }
                     rollDice()
                 }
                 TurnPhase.CHOICE_PENDING -> {
-                    delay(950L)
-                    val event = _uiState.value.gameState.pendingCard?.event ?: return@launch
-                    val pick = GameEngine.chooseAiChoice(event, actor)
-                    selectEventChoice(pick)
+                    // Give players time to read the dilemma card & options after 480ms flip
+                    delay(scaled(2200L))
+                    val cur = _uiState.value.gameState
+                    val event = cur.pendingCard?.event ?: return@launch
+                    val pick = GameEngine.chooseAiChoice(event, cur.activePlayer ?: actor)
+                    // Highlight the bot's chosen option briefly before resolving
+                    _uiState.update { st ->
+                        st.copy(
+                            gameState = st.gameState.copy(
+                                pendingCard = st.gameState.pendingCard?.copy(botSelectedChoiceId = pick)
+                            )
+                        )
+                    }
+                    delay(scaled(1050L))
+                    selectEventChoice(pick, fromBot = true)
                 }
-                TurnPhase.RESOLVING_CARD, TurnPhase.ELIMINATED_NOTICE -> {
-                    delay(1450L)
-                    continueFromCard()
+                TurnPhase.RESOLVING_CARD -> {
+                    val hasCombos = gs.pendingCard?.combos?.isNotEmpty() == true
+                    delay(scaled(if (hasCombos) 3400L else 2600L))
+                    continueFromCard(fromBot = true)
+                }
+                TurnPhase.ELIMINATED_NOTICE -> {
+                    delay(scaled(2500L))
+                    continueFromCard(fromBot = true)
                 }
                 else -> Unit
             }
@@ -597,12 +962,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private fun scheduleVfxClear() {
         vfxClearJob?.cancel()
         vfxClearJob = viewModelScope.launch {
-            delay(1800L)
+            delay(scaled(2200L))
             _uiState.update { st -> st.copy(gameState = st.gameState.copy(activeVfx = null)) }
         }
         popupsClearJob?.cancel()
         popupsClearJob = viewModelScope.launch {
-            delay(1600L)
+            delay(scaled(2000L))
             _uiState.update { st -> st.copy(gameState = st.gameState.copy(floatingPopups = emptyList())) }
         }
     }
@@ -611,7 +976,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         toastClearJob?.cancel()
         _uiState.update { it.copy(toastMessage = message) }
         toastClearJob = viewModelScope.launch {
-            delay(2600L)
+            delay(scaled(3000L).coerceAtLeast(1800L))
             _uiState.update { it.copy(toastMessage = null) }
         }
     }

@@ -198,4 +198,158 @@ class GameEngineUnitTest {
         val nextTurn = GameEngine.finishTurn(rerolled)
         assertFalse(nextTurn.adRerollUsedThisTurn)
     }
+
+    @Test
+    fun permanentEliminationSkipsTurnsWrapsRoundsAndAwardsLastSurvivor() {
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false),
+            LobbySeatConfig(2, "Bot", ExplorerType.MAPMAKER, true)
+        )
+        var state = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 42L)
+        // Drop P1 to 0 hearts -> finishTurn shows ELIMINATED_NOTICE once and marks P1 permanently out
+        state = state.copy(players = state.players.mapIndexed { idx, p -> if (idx == 0) p.copy(hearts = 0) else p })
+        val notice = GameEngine.finishTurn(state)
+        assertEquals(TurnPhase.ELIMINATED_NOTICE, notice.turnPhase)
+        assertTrue(notice.players[0].isEliminated)
+        assertEquals(0, notice.players[0].hearts)
+
+        // Continuing from ELIMINATED_NOTICE advances to P2
+        val p2Turn = GameEngine.finishTurn(notice)
+        assertEquals(TurnPhase.PRE_ROLL, p2Turn.turnPhase)
+        assertEquals(1, p2Turn.activePlayerIndex)
+
+        // P2 -> Bot (index 2)
+        val botTurn = GameEngine.finishTurn(p2Turn)
+        assertEquals(2, botTurn.activePlayerIndex)
+        assertEquals(1, botTurn.roundNumber)
+
+        // Bot (index 2) -> skips eliminated P1 (index 0) and wraps cleanly to P2 (index 1) incrementing roundNumber!
+        val wrappedToP2 = GameEngine.finishTurn(botTurn)
+        assertEquals(1, wrappedToP2.activePlayerIndex)
+        assertEquals(2, wrappedToP2.roundNumber)
+
+        // Tactical charges refresh for ALL alive players on round 4 (even though P0 is eliminated)
+        val round3End = wrappedToP2.copy(
+            roundNumber = 3,
+            activePlayerIndex = 2,
+            players = wrappedToP2.players.map { it.copy(tacticalCharges = 0) }
+        )
+        val round4Start = GameEngine.finishTurn(round3End)
+        assertEquals(4, round4Start.roundNumber)
+        assertEquals(0, round4Start.players[0].tacticalCharges) // eliminated stays 0
+        assertEquals(1, round4Start.players[1].tacticalCharges)
+        assertEquals(1, round4Start.players[2].tacticalCharges)
+
+        // Eliminating P2 leaves only Bot alive -> ELIMINATED_NOTICE -> Last Explorer Standing Victory!
+        val p2DeadNotice = GameEngine.finishTurn(
+            round4Start.copy(players = round4Start.players.mapIndexed { idx, p -> if (idx == 1) p.copy(hearts = 0) else p })
+        )
+        assertEquals(TurnPhase.ELIMINATED_NOTICE, p2DeadNotice.turnPhase)
+        val victory = GameEngine.finishTurn(p2DeadNotice)
+        assertEquals(TurnPhase.VICTORY, victory.turnPhase)
+        assertTrue(victory.victoryByLastStanding)
+        assertEquals(2, victory.winnerId)
+    }
+
+    @Test
+    fun midHopFatalDartTrapPreventsVictoryAndEliminatesPlayer() {
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        val base = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 55L)
+        val lowHpState = base.copy(
+            players = base.players.mapIndexed { idx, p ->
+                if (idx == 0) p.copy(hearts = 0, tileIndex = BoardGenerator.TOTAL_TILES) else p
+            }
+        )
+        val resolved = GameEngine.resolveTileLanding(lowHpState)
+        assertEquals(TurnPhase.ELIMINATED_NOTICE, resolved.turnPhase)
+        assertTrue(resolved.players[0].isEliminated)
+    }
+
+    @Test
+    fun rerollPendingCardRollsBackHazardPenalty() {
+        val seats = listOf(
+            LobbySeatConfig(0, "Alex", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "Maya", ExplorerType.JUNGLE_BOTANIST, false)
+        )
+        val base = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 77L)
+        val viperEvent = TileEventRegistry.RED_EVENTS.first { it.id == "R02" }
+        val patchedTiles = base.boardTiles.map {
+            if (it.index == 4) it.copy(type = TileType.RED, assignedEventId = viperEvent.id) else it
+        }
+        val positioned = base.copy(
+            boardTiles = patchedTiles,
+            players = base.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 4, hearts = 3) else p }
+        )
+        val afterRed = GameEngine.resolveTileLanding(positioned, random = Random(1))
+        assertEquals(2, afterRed.players[0].hearts) // took -1 Heart from Viper
+        assertTrue(afterRed.players[0].hasStatus(StatusType.POISONED))
+
+        val rerolled = (1..100).asSequence()
+            .map { GameEngine.rerollPendingCard(afterRed, random = Random(it)) }
+            .first { it.pendingCard?.event?.color == TileType.GREEN }
+        assertTrue(rerolled.players[0].hearts >= 3) // rolled back -1 Heart penalty!
+        assertFalse(rerolled.players[0].hasStatus(StatusType.POISONED))
+    }
+
+    @Test
+    fun moveDeltaStatusHeartDeltaWeatherAndAmuletChoiceWork() {
+        val seats = listOf(
+            LobbySeatConfig(0, "Hero", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "Rival", ExplorerType.RELIC_HUNTER, false)
+        )
+        val base = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 33L)
+
+        // G33 Golden Compass Echo applies Swift +2 on MOVE_DELTA
+        val g33 = TileEventRegistry.GREEN_EVENTS.first { it.id == "G33" }
+        val g33State = base.copy(
+            boardTiles = base.boardTiles.map { if (it.index == 5) it.copy(type = TileType.GREEN, assignedEventId = g33.id) else it },
+            players = base.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 5) else p }
+        )
+        val afterG33 = GameEngine.resolveTileLanding(g33State)
+        assertTrue(afterG33.players[0].hasStatus(StatusType.SWIFT))
+        assertEquals(8, afterG33.players[0].tileIndex)
+
+        // R33 Idol of Despair triggers ECLIPSE weather on HEART_DELTA
+        val r33 = TileEventRegistry.RED_EVENTS.first { it.id == "R33" }
+        val r33State = base.copy(
+            boardTiles = base.boardTiles.map { if (it.index == 6) it.copy(type = TileType.RED, assignedEventId = r33.id) else it },
+            players = base.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 6) else p }
+        )
+        val afterR33 = GameEngine.resolveTileLanding(r33State)
+        assertEquals(GlobalWeather.ECLIPSE, afterR33.weather)
+
+        // B17 Cursed Treasure with Amulet reflects Hexed to leader without hexing self
+        val b17 = TileEventRegistry.BLUE_EVENTS.first { it.id == "B17" }
+        val b17State = base.copy(
+            boardTiles = base.boardTiles.map { if (it.index == 7) it.copy(type = TileType.BLUE, assignedEventId = b17.id) else it },
+            players = base.players.mapIndexed { idx, p ->
+                if (idx == 0) p.copy(tileIndex = 7, inventory = listOf(ItemType.AMULET))
+                else p.copy(tileIndex = 20)
+            }
+        )
+        val pendingB17 = GameEngine.resolveTileLanding(b17State)
+        val resolvedB17 = GameEngine.resolveChoiceCard(pendingB17, "curse")
+        assertFalse(resolvedB17.players[0].hasStatus(StatusType.HEXED))
+        assertTrue(resolvedB17.players[1].hasStatus(StatusType.HEXED))
+
+        // Compass True North combo triggers on SHORTCUT tile
+        val g03 = TileEventRegistry.GREEN_EVENTS.first { it.id == "G03" }
+        val compassPlayer = PlayerState(0, "Nav", ExplorerType.SAFARI_SCOUT, inventory = listOf(ItemType.COMPASS))
+        assertTrue(ComboResolver.evaluate(compassPlayer, g03, GlobalWeather.CLEAR).any { it.name == "True North!" })
+    }
+
+    @Test
+    fun aiChoiceAvoidsLowHeartSuicideAndUnaffordableSteal() {
+        val b06 = TileEventRegistry.BLUE_EVENTS.first { it.id == "B06" }
+        val lowHpBot = PlayerState(0, "Bot", ExplorerType.SAFARI_SCOUT, isBot = true, botDifficulty = BotDifficulty.TACTICAL, hearts = 1, gold = 0)
+        assertEquals("heal", GameEngine.chooseAiChoice(b06, lowHpBot))
+
+        val b10 = TileEventRegistry.BLUE_EVENTS.first { it.id == "B10" }
+        val brokeBot = lowHpBot.copy(hearts = 3, gold = 20)
+        assertEquals("skip", GameEngine.chooseAiChoice(b10, brokeBot))
+    }
 }

@@ -44,17 +44,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -66,43 +66,38 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.domain.model.BoardTile
 import com.example.domain.model.ExpeditionSite
 import com.example.domain.model.FloatingPopup
 import com.example.domain.model.GameState
 import com.example.domain.model.GlobalWeather
-import com.example.domain.model.PlayerState
 import com.example.domain.model.StatusType
 import com.example.domain.model.TileType
 import com.example.engine.BoardGenerator
-import com.example.ui.theme.AntiqueGold
+import com.example.ui.PawnHopAnim
 import com.example.ui.theme.BrightGold
-import com.example.ui.theme.CarvedBronze
 import com.example.ui.theme.EmeraldGlow
 import com.example.ui.theme.MahoganyDark
-import com.example.ui.theme.ParchmentInk
-import com.example.ui.theme.ParchmentLight
 import com.example.ui.theme.RubyHazard
-import com.example.ui.theme.TrapViolet
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.random.Random
 
 /**
  * 100-Tile Vertical Scrolling 4-Zone S-Curve Expedition Board:
- * - Seamless painted zone backdrops (Outer Canopy -> River Gorge -> Mossy Ruins -> Temple Ascent)
- * - Auto-following smooth camera + manual drag/pinch-zoom + RE-CENTER button
- * - Carved stone tile medallions with Cinzel Gold tile numbers & glowing active ring
- * - Trap Rune & Fallen Log overlays
- * - Sculpted miniature wooden/brass explorer figurine pawns with parabolic hop & shrinking shadow
- * - World-space rising floating popups (+100G, -1 ♥, COMBO!, TRAP!)
- * - Live weather overlay (Monsoon rain, Sunlit god-rays, Eclipse crimson vignette)
+ * - Seamless painted zone backdrops with site-specific atmospheric color washes & ambient particles
+ * - Vsync 60/120fps parabolic pawn hopping (fromTile -> toTile) with squash-and-stretch & dust puff
+ * - Glowing breadcrumb trail & destination beacon during movement
+ * - Smooth damped camera tracking interpolated pawn coordinates + manual pan/zoom + RE-CENTER
+ * - Active explorer nameplate tag + eliminated translucent marker
  */
 @Composable
 fun VerticalTrailBoard(
@@ -110,14 +105,37 @@ fun VerticalTrailBoard(
     site: ExpeditionSite,
     hoppingPlayerId: Int?,
     hopBounceFraction: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pawnHopAnim: PawnHopAnim? = null,
+    pawnTileOverrides: Map<Int, Int> = emptyMap(),
+    trailTiles: List<Int> = emptyList(),
+    targetBeaconTile: Int? = null
 ) {
     val tiles = gameState.boardTiles
     if (tiles.isEmpty()) return
 
     val activePlayer = gameState.activePlayer
-    val activeTileIdx = (activePlayer?.tileIndex ?: 0).coerceIn(0, tiles.lastIndex)
+    val activeTileIdx = ((activePlayer?.let { pawnTileOverrides[it.id] ?: it.tileIndex }) ?: 0)
+        .coerceIn(0, tiles.lastIndex)
     val activeTile = tiles[activeTileIdx]
+
+    // True vsync 0f -> 1f animation progress for the current hop or card displacement
+    val hopProgressAnim = remember { Animatable(0f) }
+    LaunchedEffect(pawnHopAnim?.seqId) {
+        if (pawnHopAnim != null) {
+            hopProgressAnim.snapTo(0f)
+            hopProgressAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = pawnHopAnim.durationMs.toInt().coerceAtLeast(100),
+                    easing = FastOutSlowInEasing
+                )
+            )
+        } else {
+            hopProgressAnim.snapTo(0f)
+        }
+    }
+    val hopT = if (pawnHopAnim != null) hopProgressAnim.value else 0f
 
     val infinite = rememberInfiniteTransition(label = "trail_fx")
     val pulse by infinite.animateFloat(
@@ -133,26 +151,38 @@ fun VerticalTrailBoard(
         label = "weather_phase"
     )
 
+    // Smooth camera focus Y follows the interpolated hop Y instead of snapping tile-to-tile!
+    val liveActiveNormY = if (pawnHopAnim != null && pawnHopAnim.playerId == activePlayer?.id) {
+        val fromY = tiles.getOrNull(pawnHopAnim.fromTile.coerceIn(0, tiles.lastIndex))?.normY ?: activeTile.normY
+        val toY = tiles.getOrNull(pawnHopAnim.toTile.coerceIn(0, tiles.lastIndex))?.normY ?: activeTile.normY
+        fromY + (toY - fromY) * hopT
+    } else {
+        activeTile.normY
+    }
+
     var isManualPanning by remember { mutableStateOf(false) }
     var manualOffsetYNorm by remember { mutableFloatStateOf(activeTile.normY) }
     var userZoom by remember { mutableFloatStateOf(1f) }
 
     // Re-center automatically when the active player changes or begins hopping
-    LaunchedEffect(activePlayer?.id, hoppingPlayerId) {
-        if (hoppingPlayerId != null || !isManualPanning) {
+    LaunchedEffect(activePlayer?.id, hoppingPlayerId, pawnHopAnim?.seqId) {
+        if (hoppingPlayerId != null || pawnHopAnim != null || !isManualPanning) {
             isManualPanning = false
         }
     }
-    LaunchedEffect(activeTileIdx) {
+    LaunchedEffect(liveActiveNormY) {
         if (!isManualPanning) {
-            manualOffsetYNorm = activeTile.normY
+            manualOffsetYNorm = liveActiveNormY
         }
     }
 
-    val targetCameraNormY = if (isManualPanning) manualOffsetYNorm else activeTile.normY
+    val targetCameraNormY = if (isManualPanning) manualOffsetYNorm else liveActiveNormY
     val cameraNormY by animateFloatAsState(
         targetValue = targetCameraNormY,
-        animationSpec = tween(durationMillis = if (hoppingPlayerId != null) 140 else 420, easing = FastOutSlowInEasing),
+        animationSpec = tween(
+            durationMillis = if (pawnHopAnim != null) 80 else 520,
+            easing = FastOutSlowInEasing
+        ),
         label = "camera_follow_y"
     )
     val animatedZoom by animateFloatAsState(
@@ -164,13 +194,27 @@ fun VerticalTrailBoard(
     val density = LocalDensity.current
     val isPreview = LocalInspectionMode.current
 
-    // Atmospheric tint wash to differentiate Sunken Ruins / Volcanic Cavern / Mystic Swamp slices
+    // Site-distinct atmospheric tint & road palette
     val siteTint = remember(site.id) {
         when (site.id) {
             "sunken_ruins" -> Color(0xFF147C88).copy(alpha = 0.28f)
             "volcanic_cavern" -> Color(0xFF9C2E0E).copy(alpha = 0.34f)
             "mystic_swamp" -> Color(0xFF4F2B82).copy(alpha = 0.30f)
             else -> Color.Transparent
+        }
+    }
+    val roadBaseColor = remember(site.id) {
+        when (site.id) {
+            "sunken_ruins" -> Color(0xFF3E6366).copy(alpha = 0.86f)
+            "volcanic_cavern" -> Color(0xFF4C332D).copy(alpha = 0.88f)
+            "mystic_swamp" -> Color(0xFF433A5C).copy(alpha = 0.86f)
+            else -> Color(0xFF6B5A3E).copy(alpha = 0.84f)
+        }
+    }
+    val roadGlowColor = remember(site.id) {
+        when (site.id) {
+            "emerald_canopy" -> BrightGold
+            else -> site.templeGlow
         }
     }
 
@@ -205,9 +249,9 @@ fun VerticalTrailBoard(
         val pawnWDp = with(density) { pawnW.toDp() }
         val pawnHDp = with(density) { pawnH.toDp() }
 
-        // Keep active tile slightly below center so upcoming road ahead is richly visible!
+        // Keep active tile slightly below center so upcoming road ahead is richly visible
         val desiredScreenY = viewportH * 0.60f
-        val clampedCamY = cameraNormY.coerceIn(0.55f, BoardGenerator.WORLD_HEIGHT - 0.40f)
+        val clampedCamY = cameraNormY.coerceIn(0.48f, BoardGenerator.WORLD_HEIGHT - 0.40f)
         val worldTranslateY = (desiredScreenY - clampedCamY * viewportH * animatedZoom)
             .coerceIn(viewportH - worldH * animatedZoom, 0f)
 
@@ -215,9 +259,11 @@ fun VerticalTrailBoard(
         val visibleMinY = (-worldTranslateY / animatedZoom) - tileSizePx * 2.5f
         val visibleMaxY = ((viewportH - worldTranslateY) / animatedZoom) + tileSizePx * 2.5f
 
-        // Group pawns per tile for crisp side-by-side fan spacing
-        val pawnsByTile = remember(gameState.players) {
-            gameState.players.groupBy { it.tileIndex }
+        // Group static pawns per tile (exclude currently hopping pawn so it smoothly interpolates separately)
+        val staticPawnsByTile = remember(gameState.players, pawnTileOverrides, pawnHopAnim?.playerId) {
+            gameState.players
+                .filter { it.id != pawnHopAnim?.playerId }
+                .groupBy { (pawnTileOverrides[it.id] ?: it.tileIndex).coerceIn(0, tiles.lastIndex) }
         }
         val trapsByTile = remember(gameState.traps) {
             gameState.traps.associateBy { it.tileIndex }
@@ -225,6 +271,7 @@ fun VerticalTrailBoard(
         val obsByTile = remember(gameState.obstructions) {
             gameState.obstructions.associateBy { it.tileIndex }
         }
+        val trailSet = remember(trailTiles) { trailTiles.toSet() }
 
         // World Container (translated + scaled uniformly)
         Box(
@@ -232,7 +279,7 @@ fun VerticalTrailBoard(
                 .fillMaxWidth()
                 .height(with(density) { worldH.toDp() })
                 .graphicsLayer {
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+                    transformOrigin = TransformOrigin(0.5f, 0f)
                     scaleX = animatedZoom
                     scaleY = animatedZoom
                     translationY = worldTranslateY
@@ -247,7 +294,7 @@ fun VerticalTrailBoard(
                     modifier = Modifier
                         .offset { IntOffset(0, (sliceRow * sliceH).roundToInt()) }
                         .fillMaxWidth()
-                        .height(sliceHDp + 2.dp) // +2dp overlap avoids hairline seams
+                        .height(sliceHDp + 2.dp)
                 ) {
                     AsyncImage(
                         model = res,
@@ -264,7 +311,6 @@ fun VerticalTrailBoard(
                                 .background(siteTint)
                         )
                     }
-                    // Subtle warm atmospheric gradient blending slice seams together
                     if (sliceRow > 0) {
                         Box(
                             modifier = Modifier
@@ -281,7 +327,7 @@ fun VerticalTrailBoard(
                 }
             }
 
-            // 2. Winding Carved Cobblestone & Gold-Edge Trail Ribbon connecting Tiles #0..#100
+            // 2. Winding Carved Cobblestone & Glowing Guide Trail Ribbon connecting Tiles #0..#100
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val path = Path()
                 tiles.forEachIndexed { idx, tile ->
@@ -289,27 +335,40 @@ fun VerticalTrailBoard(
                     val py = tile.normY * viewportH
                     if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
                 }
-                // Soft earthy drop shadow beneath the road
                 drawPath(
                     path = path,
-                    color = Color.Black.copy(alpha = 0.42f),
+                    color = Color.Black.copy(alpha = 0.44f),
                     style = Stroke(width = tileSizePx * 0.62f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
-                // Warm dirt & moss stepping-path base
                 drawPath(
                     path = path,
-                    color = Color(0xFF6B5A3E).copy(alpha = 0.84f),
+                    color = roadBaseColor,
                     style = Stroke(width = tileSizePx * 0.46f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
-                // Inner golden lantern guide seam
                 drawPath(
                     path = path,
-                    color = BrightGold.copy(alpha = 0.38f + pulse * 0.16f),
+                    color = roadGlowColor.copy(alpha = 0.36f + pulse * 0.16f),
                     style = Stroke(width = tileSizePx * 0.08f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
+
+                // Highlighted golden breadcrumb trail for the active roll's path
+                if (trailTiles.size >= 2) {
+                    val trailPath = Path()
+                    trailTiles.forEachIndexed { idx, tileIdx ->
+                        val t = tiles.getOrNull(tileIdx.coerceIn(0, tiles.lastIndex)) ?: return@forEachIndexed
+                        val px = t.normX * worldW
+                        val py = t.normY * viewportH
+                        if (idx == 0) trailPath.moveTo(px, py) else trailPath.lineTo(px, py)
+                    }
+                    drawPath(
+                        path = trailPath,
+                        color = BrightGold.copy(alpha = 0.65f),
+                        style = Stroke(width = tileSizePx * 0.16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
             }
 
-            // 3. Scenic Zone Divider Banners (Tiles #1, #26, #51, #76)
+            // 3. Scenic Zone Divider Markers (placed neatly toward the open side margin so they don't cover tiles)
             val zoneLabels = listOf(
                 0 to "BASE CAMP • OUTER CANOPY",
                 26 to "ZONE II • RIVER GORGE & FALLS",
@@ -318,22 +377,34 @@ fun VerticalTrailBoard(
             )
             zoneLabels.forEach { (startTileIdx, label) ->
                 val anchor = tiles.getOrNull(startTileIdx) ?: return@forEach
-                val py = anchor.normY * viewportH + tileSizePx * 0.66f
+                val py = if (startTileIdx == 0) {
+                    anchor.normY * viewportH + tileSizePx * 0.72f
+                } else {
+                    anchor.normY * viewportH - tileSizePx * 0.88f
+                }
                 if (py in visibleMinY..visibleMaxY) {
+                    val bannerW = with(density) { 216.dp.toPx() }
+                    val sideX = if (startTileIdx == 0) {
+                        (worldW - bannerW) / 2f
+                    } else if (anchor.normX > 0.5f) {
+                        with(density) { 12.dp.toPx() }
+                    } else {
+                        (worldW - bannerW - with(density) { 12.dp.toPx() }).coerceAtLeast(12f)
+                    }
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset(((worldW - with(density) { 230.dp.toPx() }) / 2f).roundToInt(), py.roundToInt()) }
-                            .size(width = 230.dp, height = 22.dp)
+                            .offset { IntOffset(sideX.roundToInt(), py.roundToInt()) }
+                            .size(width = 216.dp, height = 22.dp)
                             .clip(RoundedCornerShape(11.dp))
-                            .background(MahoganyDark.copy(alpha = 0.82f))
-                            .border(1.dp, BrightGold.copy(alpha = 0.65f), RoundedCornerShape(11.dp)),
+                            .background(MahoganyDark.copy(alpha = 0.86f))
+                            .border(1.dp, roadGlowColor.copy(alpha = 0.70f), RoundedCornerShape(11.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 9.sp,
-                            color = BrightGold,
+                            color = roadGlowColor,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
@@ -341,7 +412,7 @@ fun VerticalTrailBoard(
                 }
             }
 
-            // 4. Visible Carved Stone Tile Medallions + Cinzel Numbers + Trap/Log Overlays
+            // 4. Visible Carved Stone Tile Medallions + Cinzel Numbers + Beacons + Trap/Log Overlays
             tiles.forEach { tile ->
                 val cx = tile.normX * worldW
                 val cy = tile.normY * viewportH
@@ -350,12 +421,14 @@ fun VerticalTrailBoard(
                 val isTemple = tile.type == TileType.TEMPLE
                 val isStart = tile.type == TileType.START
                 val drawSizePx = when {
-                    isTemple -> tileSizePx * 1.38f
-                    isStart -> tileSizePx * 1.16f
+                    isTemple -> tileSizePx * 1.40f
+                    isStart -> tileSizePx * 1.18f
                     else -> tileSizePx
                 }
                 val drawSizeDp = with(density) { drawSizePx.toDp() }
-                val isActiveTile = tile.index == activeTileIdx
+                val isActiveTile = tile.index == activeTileIdx && pawnHopAnim == null
+                val isTargetBeacon = tile.index == targetBeaconTile
+                val isOnTrail = tile.index in trailSet
                 val hasTrap = trapsByTile.containsKey(tile.index)
                 val hasObs = obsByTile.containsKey(tile.index)
 
@@ -370,27 +443,45 @@ fun VerticalTrailBoard(
                         .size(drawSizeDp),
                     contentAlignment = Alignment.Center
                 ) {
-                    // Pulsing golden selection halo on active player's tile & Temple finish
-                    if (isActiveTile || isTemple) {
-                        val haloColor = if (isTemple) BrightGold else EmeraldGlow
+                    // Pulsing selection halo on active tile, destination beacon, or Temple finish
+                    if (isActiveTile || isTemple || isTargetBeacon || isOnTrail) {
+                        val haloColor = when {
+                            isTemple || isTargetBeacon -> BrightGold
+                            isActiveTile -> EmeraldGlow
+                            else -> BrightGold.copy(alpha = 0.45f)
+                        }
+                        val haloScale = when {
+                            isTargetBeacon -> 1.24f + pulse * 0.22f
+                            isTemple || isActiveTile -> 1.14f + pulse * 0.14f
+                            else -> 1.04f
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    val s = 1.14f + pulse * 0.14f
-                                    scaleX = s
-                                    scaleY = s
+                                    scaleX = haloScale
+                                    scaleY = haloScale
                                 }
                                 .clip(CircleShape)
                                 .background(
                                     Brush.radialGradient(
-                                        listOf(haloColor.copy(alpha = 0.58f), Color.Transparent)
+                                        listOf(haloColor.copy(alpha = 0.60f), Color.Transparent)
                                     )
                                 )
                         )
                     }
 
-                    // Baked carved stone octagonal tile PNG medallion
+                    // Destination beacon dashed/crisp gold ring
+                    if (isTargetBeacon) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawCircle(
+                                color = BrightGold.copy(alpha = 0.72f + pulse * 0.28f),
+                                radius = size.minDimension * (0.48f + pulse * 0.08f),
+                                style = Stroke(width = 3.5f)
+                            )
+                        }
+                    }
+
                     val tileRes = tileMedallionRes(tile.type)
                     Image(
                         painter = painterResource(tileRes),
@@ -399,7 +490,6 @@ fun VerticalTrailBoard(
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Crisp Cinzel Gold tile number anchored on lower stone rim
                     val labelText = when {
                         isStart -> "GO"
                         isTemple -> "100"
@@ -410,8 +500,8 @@ fun VerticalTrailBoard(
                             .align(Alignment.BottomCenter)
                             .offset(y = (-2).dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.62f))
-                            .border(0.75.dp, BrightGold.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.66f))
+                            .border(0.75.dp, BrightGold.copy(alpha = 0.76f), RoundedCornerShape(6.dp))
                             .padding(horizontal = 4.dp, vertical = 0.dp)
                     ) {
                         Text(
@@ -424,7 +514,6 @@ fun VerticalTrailBoard(
                         )
                     }
 
-                    // Trap Rune Overlay (visible subtly as glowing hazard badge)
                     if (hasTrap) {
                         Image(
                             painter = painterResource(R.drawable.badge_trap_rune),
@@ -442,7 +531,6 @@ fun VerticalTrailBoard(
                         )
                     }
 
-                    // Fallen Log Obstruction Overlay
                     if (hasObs) {
                         Image(
                             painter = painterResource(R.drawable.badge_fallen_log),
@@ -456,8 +544,8 @@ fun VerticalTrailBoard(
                 }
             }
 
-            // 5. Sculpted Wooden/Brass Explorer Figurine Pawns with Parabolic Hop & Shrinking Ground Shadow
-            pawnsByTile.forEach { (tileIdx, occupants) ->
+            // 5A. Static Pawns (resting on their tiles)
+            staticPawnsByTile.forEach { (tileIdx, occupants) ->
                 val tile = tiles.getOrNull(tileIdx) ?: return@forEach
                 val cx = tile.normX * worldW
                 val cy = tile.normY * viewportH
@@ -466,19 +554,14 @@ fun VerticalTrailBoard(
                 val count = occupants.size
                 occupants.forEachIndexed { idx, player ->
                     val fanSpread = if (count == 1) 0f else (idx - (count - 1) / 2f) * (tileSizePx * 0.44f)
-                    val isHopping = player.id == hoppingPlayerId
-                    val isActive = player.id == activePlayer?.id
-                    val liftPx = if (isHopping) {
-                        hopBounceFraction * tileSizePx * 0.78f
-                    } else if (isActive) {
-                        pulse * 6f
-                    } else 0f
-
-                    val shadowScale = (1f - (liftPx / (tileSizePx * 1.35f))).coerceIn(0.45f, 1f)
+                    val isActive = player.id == activePlayer?.id && !player.isEliminated
+                    val idleBobPx = if (isActive) pulse * 5f else 0f
+                    val shadowScale = (1f - (idleBobPx / (tileSizePx * 1.4f))).coerceIn(0.6f, 1f)
                     val pawnX = cx + fanSpread
                     val pawnFootY = cy - tileSizePx * 0.08f
+                    val pawnAlpha = if (player.isEliminated) 0.42f else 1f
 
-                    // Elliptical Ground Shadow (shrinks & softens as pawn arcs upward!)
+                    // Elliptical Ground Shadow
                     Canvas(
                         modifier = Modifier
                             .offset {
@@ -488,18 +571,16 @@ fun VerticalTrailBoard(
                                 )
                             }
                             .size(width = pawnWDp * 0.84f, height = pawnWDp * 0.30f)
+                            .alpha(pawnAlpha)
                     ) {
                         drawOval(
                             color = Color.Black.copy(alpha = 0.48f * shadowScale),
-                            topLeft = Offset(
-                                x = size.width * (1f - shadowScale) * 0.5f,
-                                y = size.height * (1f - shadowScale) * 0.5f
-                            ),
+                            topLeft = Offset(size.width * (1f - shadowScale) * 0.5f, size.height * (1f - shadowScale) * 0.5f),
                             size = Size(size.width * shadowScale, size.height * shadowScale)
                         )
                     }
 
-                    // Active Player Spotlight Ring beneath figurine
+                    // Active Spotlight Ring
                     if (isActive) {
                         Canvas(
                             modifier = Modifier
@@ -518,33 +599,43 @@ fun VerticalTrailBoard(
                         }
                     }
 
-                    // Sculpted Tabletop Figurine PNG
+                    // Tabletop Figurine PNG
                     val pawnRes = explorerPawnRes(player.explorer)
-                    val bobScale = if (isActive && !isHopping) 1.03f + pulse * 0.05f else 1f
+                    val bobScale = if (isActive) 1.03f + pulse * 0.045f else 1f
                     Box(
                         modifier = Modifier
                             .offset {
                                 IntOffset(
                                     (pawnX - pawnW / 2f).roundToInt(),
-                                    (pawnFootY - pawnH - liftPx).roundToInt()
+                                    (pawnFootY - pawnH - idleBobPx).roundToInt()
                                 )
                             }
                             .size(width = pawnWDp, height = pawnHDp)
+                            .alpha(pawnAlpha)
                             .graphicsLayer {
                                 scaleX = bobScale
                                 scaleY = bobScale
-                                rotationZ = if (isHopping) (hopBounceFraction - 0.5f) * 14f else 0f
                             },
                         contentAlignment = Alignment.BottomCenter
                     ) {
                         Image(
                             painter = painterResource(pawnRes),
-                            contentDescription = "${player.name} pawn on tile ${player.tileIndex}",
+                            contentDescription = "${player.name} pawn on tile $tileIdx",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
-                        // Tiny status halo indicator dot (Shield / Poison / Slow)
-                        if (player.hasStatus(StatusType.SHIELDED) || player.hasStatus(StatusType.POISONED)) {
+                        if (player.isEliminated) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xCC5A0F0F))
+                                    .border(1.dp, RubyHazard, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            ) {
+                                Text("OUT", fontSize = 7.sp, color = Color.White, fontWeight = FontWeight.ExtraBold)
+                            }
+                        } else if (player.hasStatus(StatusType.SHIELDED) || player.hasStatus(StatusType.POISONED)) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
@@ -555,6 +646,146 @@ fun VerticalTrailBoard(
                                     .border(1.dp, Color.White, CircleShape)
                             )
                         }
+                    }
+
+                    // Active Player Compact Floating Nameplate
+                    if (isActive) {
+                        Box(
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        (pawnX - with(density) { 28.dp.toPx() }).roundToInt(),
+                                        (pawnFootY - pawnH - idleBobPx - with(density) { 18.dp.toPx() }).roundToInt()
+                                    )
+                                }
+                                .size(width = 56.dp, height = 16.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MahoganyDark.copy(alpha = 0.90f))
+                                .border(1.dp, player.explorer.accentColor, RoundedCornerShape(8.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = player.name,
+                                fontSize = 8.sp,
+                                color = BrightGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5B. Actively Hopping / Swooshing Pawn (True 60/120fps parabolic interpolation!)
+            if (pawnHopAnim != null) {
+                val mover = gameState.players.firstOrNull { it.id == pawnHopAnim.playerId }
+                val fromT = tiles.getOrNull(pawnHopAnim.fromTile.coerceIn(0, tiles.lastIndex))
+                val toT = tiles.getOrNull(pawnHopAnim.toTile.coerceIn(0, tiles.lastIndex))
+                if (mover != null && fromT != null && toT != null) {
+                    val x0 = fromT.normX * worldW
+                    val y0 = fromT.normY * viewportH
+                    val x1 = toT.normX * worldW
+                    val y1 = toT.normY * viewportH
+
+                    val pawnX = x0 + (x1 - x0) * hopT
+                    val groundY = y0 + (y1 - y0) * hopT
+                    val arcHeight = if (pawnHopAnim.isTeleport) tileSizePx * 1.18f else tileSizePx * 0.72f
+                    val arcFactor = sin(hopT * PI.toFloat())
+                    val liftPx = arcFactor * arcHeight
+                    val pawnFootY = groundY - tileSizePx * 0.08f
+                    val shadowScale = (1f - arcFactor * 0.52f).coerceIn(0.42f, 1f)
+
+                    // Natural squash-and-stretch on takeoff & landing + directional lean
+                    val squash = when {
+                        hopT < 0.14f -> 0.10f * (1f - hopT / 0.14f)
+                        hopT > 0.86f -> 0.12f * ((hopT - 0.86f) / 0.14f)
+                        else -> 0f
+                    }
+                    val stretch = arcFactor * 0.08f
+                    val dir = sign(x1 - x0)
+                    val tiltDeg = if (pawnHopAnim.isTeleport) (hopT - 0.5f) * 20f else dir * (0.5f - hopT) * 18f
+
+                    // Expanding dust/gold puff ring as pawn lands (t > 0.72)
+                    if (hopT > 0.72f) {
+                        val puffT = ((hopT - 0.72f) / 0.28f).coerceIn(0f, 1f)
+                        Canvas(
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        (x1 - tileSizePx * 0.55f).roundToInt(),
+                                        (y1 - tileSizePx * 0.28f).roundToInt()
+                                    )
+                                }
+                                .size(width = tileSizeDp * 1.1f, height = tileSizeDp * 0.42f)
+                        ) {
+                            drawOval(
+                                color = (if (pawnHopAnim.isTeleport) EmeraldGlow else BrightGold).copy(alpha = (1f - puffT) * 0.65f),
+                                topLeft = Offset(size.width * (0.5f - 0.25f - puffT * 0.25f), size.height * (0.5f - 0.25f - puffT * 0.25f)),
+                                size = Size(size.width * (0.5f + puffT * 0.5f), size.height * (0.5f + puffT * 0.5f)),
+                                style = Stroke(width = 3.5f * (1f - puffT) + 1f)
+                            )
+                        }
+                    }
+
+                    // Moving Ground Shadow
+                    Canvas(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (pawnX - pawnW * 0.44f).roundToInt(),
+                                    (pawnFootY - pawnW * 0.16f).roundToInt()
+                                )
+                            }
+                            .size(width = pawnWDp * 0.88f, height = pawnWDp * 0.30f)
+                    ) {
+                        drawOval(
+                            color = Color.Black.copy(alpha = 0.52f * shadowScale),
+                            topLeft = Offset(size.width * (1f - shadowScale) * 0.5f, size.height * (1f - shadowScale) * 0.5f),
+                            size = Size(size.width * shadowScale, size.height * shadowScale)
+                        )
+                    }
+
+                    // Moving Spotlight Ring
+                    Canvas(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (pawnX - pawnW * 0.5f).roundToInt(),
+                                    (pawnFootY - pawnW * 0.22f).roundToInt()
+                                )
+                            }
+                            .size(width = pawnWDp, height = pawnWDp * 0.36f)
+                    ) {
+                        drawOval(
+                            color = BrightGold.copy(alpha = 0.88f),
+                            style = Stroke(width = 3.4f)
+                        )
+                    }
+
+                    val pawnRes = explorerPawnRes(mover.explorer)
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (pawnX - pawnW / 2f).roundToInt(),
+                                    (pawnFootY - pawnH - liftPx).roundToInt()
+                                )
+                            }
+                            .size(width = pawnWDp, height = pawnHDp)
+                            .graphicsLayer {
+                                scaleX = 1.05f + squash - stretch * 0.4f
+                                scaleY = 1.05f - squash + stretch
+                                rotationZ = tiltDeg
+                            },
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        Image(
+                            painter = painterResource(pawnRes),
+                            contentDescription = "${mover.name} moving",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             }
@@ -573,14 +804,21 @@ fun VerticalTrailBoard(
             }
         }
 
-        // 7. Live Screen-Space Weather Layer (Monsoon rain streaks, Sunlit god-rays, Eclipse vignette)
+        // 7. Subtle Drifting Biome Particles over the Live Board
+        BiomeAmbientParticles(
+            site = site,
+            count = 14,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 8. Live Screen-Space Weather Layer (Monsoon rain streaks, Sunlit god-rays, Eclipse vignette)
         LiveWeatherOverlay(
             weather = gameState.weather,
             phase = weatherPhase,
             modifier = Modifier.fillMaxSize()
         )
 
-        // 8. Re-Center Camera FAB Pill when user manually scrolls/zooms away
+        // 9. Re-Center Camera FAB Pill when user manually scrolls/zooms away
         AnimatedVisibility(
             visible = isManualPanning,
             enter = fadeIn(),
@@ -628,14 +866,14 @@ private fun FloatingWorldPopup(
 ) {
     val anim = remember(popup.id) { Animatable(0f) }
     LaunchedEffect(popup.id) {
-        anim.animateTo(1f, animationSpec = tween(1450, easing = FastOutSlowInEasing))
+        anim.animateTo(1f, animationSpec = tween(1650, easing = FastOutSlowInEasing))
     }
     val t = anim.value
     val accent = Color(popup.colorHex)
     Box(
         modifier = modifier
             .graphicsLayer {
-                translationY = -t * 78f
+                translationY = -t * 82f
                 alpha = (1f - t * t).coerceIn(0f, 1f)
                 scaleX = if (t < 0.18f) 0.7f + (t / 0.18f) * 0.45f else 1.15f - t * 0.15f
                 scaleY = scaleX
@@ -646,7 +884,7 @@ private fun FloatingWorldPopup(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color.Black.copy(alpha = 0.72f))
+                .background(Color.Black.copy(alpha = 0.78f))
                 .border(1.2.dp, accent, RoundedCornerShape(10.dp))
                 .padding(horizontal = 8.dp, vertical = 2.dp)
         ) {

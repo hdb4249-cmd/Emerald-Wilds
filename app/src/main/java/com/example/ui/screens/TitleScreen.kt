@@ -128,20 +128,33 @@ fun TitleScreen(
 
             // Center Hero Emblem
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(144.dp)
-                        .scale(gemScale)
-                        .shadow(22.dp, CircleShape, ambientColor = EmeraldGlow, spotColor = EmeraldGlow)
-                        .clip(CircleShape)
-                        .border(3.dp, BrightGold, CircleShape)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_launcher_art_1798478471503),
-                        contentDescription = stringResource(R.string.app_name),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(186.dp)
+                            .scale(gemScale)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(EmeraldGlow.copy(alpha = 0.28f), Color.Transparent)
+                                )
+                            )
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(144.dp)
+                            .scale(gemScale)
+                            .shadow(22.dp, CircleShape, ambientColor = EmeraldGlow, spotColor = EmeraldGlow)
+                            .clip(CircleShape)
+                            .border(3.dp, BrightGold, CircleShape)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_launcher_art_1798478471503),
+                            contentDescription = stringResource(R.string.app_name),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(18.dp))
@@ -167,13 +180,13 @@ fun TitleScreen(
                         .background(Color.Black.copy(alpha = 0.28f))
                         .border(1.dp, CarvedBronze, RoundedCornerShape(10.dp))
                         .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("3–6 Players", style = MaterialTheme.typography.labelSmall, color = ParchmentLight)
+                    Text("2–6 Players", style = MaterialTheme.typography.labelSmall, color = ParchmentLight)
                     Text("•", color = BrightGold)
-                    Text("75 Events", style = MaterialTheme.typography.labelSmall, color = ParchmentLight)
+                    Text("99 Unique Tiles", style = MaterialTheme.typography.labelSmall, color = ParchmentLight)
                     Text("•", color = BrightGold)
-                    Text("18+ Combos", style = MaterialTheme.typography.labelSmall, color = ParchmentLight)
+                    Text("19 Combos", style = MaterialTheme.typography.labelSmall, color = ParchmentLight)
                 }
             }
 

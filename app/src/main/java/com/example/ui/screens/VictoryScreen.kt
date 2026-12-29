@@ -64,6 +64,7 @@ fun VictoryScreen(
     val site = ExpeditionSites.byId(gameState.siteId)
     val ranked = gameState.players.sortedWith(
         compareByDescending<com.example.domain.model.PlayerState> { it.id == gameState.winnerId }
+            .thenBy { it.isEliminated }
             .thenByDescending { it.tileIndex }
             .thenByDescending { it.gold }
     )
@@ -96,7 +97,11 @@ fun VictoryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Icon(Icons.Rounded.EmojiEvents, contentDescription = "Winner", tint = BrightGold, modifier = Modifier.size(64.dp))
-                Text("EXPEDITION COMPLETE", style = MaterialTheme.typography.labelLarge, color = site.templeGlow)
+                Text(
+                    text = if (gameState.victoryByLastStanding) "LAST EXPLORER STANDING" else "EXPEDITION COMPLETE",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = site.templeGlow
+                )
                 Text(
                     text = winner?.let { "${it.name} Wins!" } ?: "Victory!",
                     style = MaterialTheme.typography.displayMedium,
@@ -154,17 +159,40 @@ fun VictoryScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (idx == 0) BrightGold.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.25f))
-                                    .border(1.dp, if (idx == 0) BrightGold else CarvedBronze.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                    .background(
+                                        when {
+                                            idx == 0 -> BrightGold.copy(alpha = 0.16f)
+                                            player.isEliminated -> Color(0xFF331515)
+                                            else -> Color.Black.copy(alpha = 0.25f)
+                                        }
+                                    )
+                                    .border(
+                                        1.dp,
+                                        when {
+                                            idx == 0 -> BrightGold
+                                            player.isEliminated -> Color(0x99D93B3B)
+                                            else -> CarvedBronze.copy(alpha = 0.4f)
+                                        },
+                                        RoundedCornerShape(10.dp)
+                                    )
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("#${idx + 1}", style = MaterialTheme.typography.titleSmall, color = if (idx == 0) BrightGold else ParchmentMid)
-                                    ExplorerAvatarBadge(player.explorer, size = 34.dp, isActive = idx == 0)
+                                    ExplorerAvatarBadge(player.explorer, size = 34.dp, isActive = idx == 0 && !player.isEliminated)
                                     Column {
-                                        Text(player.name, style = MaterialTheme.typography.titleMedium, color = ParchmentLight)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(player.name, style = MaterialTheme.typography.titleMedium, color = if (player.isEliminated) Color(0xFFFFB0B0) else ParchmentLight)
+                                            if (player.isEliminated) {
+                                                Text(
+                                                    text = "ELIMINATED",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color(0xFFFF8A80)
+                                                )
+                                            }
+                                        }
                                         Text("Tile #${player.tileIndex} · ${player.explorer.displayName}", style = MaterialTheme.typography.bodySmall, color = ParchmentMid)
                                     }
                                 }

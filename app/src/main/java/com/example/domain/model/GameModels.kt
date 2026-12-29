@@ -60,6 +60,18 @@ enum class BotDifficulty(val label: String) {
     TACTICAL("Tactical")
 }
 
+enum class GameSpeed(val speedFactor: Float, val label: String) {
+    NORMAL(1.0f, "1x"),
+    BRISK(1.5f, "1.5x"),
+    FAST(2.0f, "2x");
+
+    fun next(): GameSpeed = when (this) {
+        NORMAL -> BRISK
+        BRISK -> FAST
+        FAST -> NORMAL
+    }
+}
+
 enum class ExplorerType(
     val id: String,
     val displayName: String,
@@ -230,6 +242,7 @@ data class PlayerState(
     val dashBonus: Int = 0,
     val tacticalCharges: Int = 1,
     val preRollActionUsed: Boolean = false,
+    val isEliminated: Boolean = false,
     val stats: PlayerStats = PlayerStats()
 ) {
     fun hasStatus(type: StatusType): Boolean = statuses.any { it.type == type }
@@ -374,12 +387,23 @@ enum class TurnPhase {
     VICTORY
 }
 
+data class PreEventSnapshot(
+    val players: List<PlayerState>,
+    val weather: GlobalWeather,
+    val weatherRoundsLeft: Int,
+    val traps: List<PlacedTrap>,
+    val obstructions: List<BoardObstruction>
+)
+
 data class PendingCardState(
     val event: TileEvent,
     val combos: List<ComboTriggerResult>,
     val resolvedSummary: String,
     val tileIndex: Int,
-    val grantsExtraTurn: Boolean = false
+    val grantsExtraTurn: Boolean = false,
+    val outcomeIsNegative: Boolean = false,
+    val botSelectedChoiceId: String? = null,
+    val preEventSnapshot: PreEventSnapshot? = null
 )
 
 data class LobbySeatConfig(
@@ -405,10 +429,12 @@ data class GameState(
     val die1: Int = 3,
     val die2: Int = 5,
     val lastRollTotal: Int = 0,
+    val lastRollNote: String = "",
     val lastEvent: TileEvent? = null,
     val pendingCard: PendingCardState? = null,
     val eliminationMessage: String? = null,
     val winnerId: Int? = null,
+    val victoryByLastStanding: Boolean = false,
     val statusBanner: String = "",
     val recentLog: List<String> = emptyList(),
     val activeVfx: ActiveVfx? = null,
@@ -418,7 +444,8 @@ data class GameState(
     val matchGoldEarnedForBank: Int = 0
 ) {
     val activePlayer: PlayerState? get() = players.getOrNull(activePlayerIndex)
-    val maxTileReached: Int get() = players.maxOfOrNull { it.tileIndex } ?: 0
+    val alivePlayers: List<PlayerState> get() = players.filter { !it.isEliminated }
+    val maxTileReached: Int get() = players.filter { !it.isEliminated }.maxOfOrNull { it.tileIndex } ?: (players.maxOfOrNull { it.tileIndex } ?: 0)
     val isLateGameIntensity: Boolean get() = maxTileReached >= 75
     val currentZoneName: String
         get() = when {

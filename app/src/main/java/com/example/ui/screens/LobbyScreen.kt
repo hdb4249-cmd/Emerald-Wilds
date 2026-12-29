@@ -157,7 +157,10 @@ fun LobbyScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("SEATS (${uiState.seats.size}/6)", style = MaterialTheme.typography.labelLarge, color = BrightGold)
+                    Column {
+                        Text("SEATS (${uiState.seats.size}/6)", style = MaterialTheme.typography.labelLarge, color = BrightGold)
+                        Text("Tap portrait to change explorer • tap name to edit", style = MaterialTheme.typography.bodySmall, color = ParchmentMid)
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -445,9 +448,12 @@ private fun ExplorerPickerDialog(
         CarvedWoodPanel(
             cornerRadius = 20.dp,
             borderColor = BrightGold,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 20.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

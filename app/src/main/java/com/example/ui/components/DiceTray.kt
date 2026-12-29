@@ -4,12 +4,14 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,23 +29,23 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.AntiqueGold
+import com.example.R
+import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CarvedBronze
-import com.example.ui.theme.FeltGreen
-import com.example.ui.theme.FeltGreenLight
 import com.example.ui.theme.IvoryBone
 import com.example.ui.theme.IvoryShadow
 import com.example.ui.theme.MahoganyDark
-import com.example.ui.theme.MahoganyLight
-import com.example.ui.theme.MahoganyMid
 
 /**
- * Carved mahogany & green felt dice tray with tumbling ivory bone dice.
+ * Carved mahogany wooden dice tray with tumbling ivory bone dice, spring bounce,
+ * single-die (Slowed) badge, and optional roll-total badge.
  */
 @Composable
 fun WoodenDiceTray(
@@ -52,71 +54,93 @@ fun WoodenDiceTray(
     isRolling: Boolean,
     enabled: Boolean,
     onRollClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    dieSize: Dp = 34.dp,
+    lastRollTotal: Int = 0
 ) {
     val scale by animateFloatAsState(
-        targetValue = if (isRolling) 1.1f else 1f,
+        targetValue = if (isRolling) 1.12f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "dice_scale"
     )
     val tilt1 by animateFloatAsState(
-        targetValue = if (isRolling) -18f else -7f,
+        targetValue = if (isRolling) -22f + (die1 % 3) * 8f else -6f,
         animationSpec = spring(dampingRatio = 0.55f),
         label = "tilt1"
     )
     val tilt2 by animateFloatAsState(
-        targetValue = if (isRolling) 22f else 9f,
+        targetValue = if (isRolling) 24f - (die2 % 3) * 8f else 8f,
         animationSpec = spring(dampingRatio = 0.55f),
         label = "tilt2"
     )
 
-    val trayShape = RoundedCornerShape(14.dp)
+    val trayShape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
-            .shadow(8.dp, trayShape)
+            .shadow(6.dp, trayShape)
             .clip(trayShape)
-            .background(Brush.verticalGradient(listOf(MahoganyLight, MahoganyMid, MahoganyDark)))
-            .border(2.dp, CarvedBronze, trayShape)
+            .border(1.5.dp, if (enabled && !isRolling) BrightGold.copy(alpha = 0.85f) else CarvedBronze, trayShape)
             .clickable(enabled = enabled && !isRolling, onClick = onRollClick)
-            .testTag("dice_tray")
-            .padding(6.dp),
+            .testTag("dice_tray"),
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(Brush.radialGradient(listOf(FeltGreenLight, FeltGreen, Color(0xFF10331F))))
-                .border(1.dp, AntiqueGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            contentAlignment = Alignment.Center
+        Image(
+            painter = painterResource(R.drawable.ui_dice_tray_wood),
+            contentDescription = "Dice Tray",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            IvoryDieFace(
+                value = die1.coerceIn(1, 6),
+                size = dieSize,
+                modifier = Modifier.scale(scale).rotate(tilt1)
+            )
+            if (die2 > 0) {
                 IvoryDieFace(
-                    value = die1.coerceIn(1, 6),
-                    size = 42.dp,
-                    modifier = Modifier.scale(scale).rotate(tilt1)
+                    value = die2.coerceIn(1, 6),
+                    size = dieSize,
+                    modifier = Modifier.scale(scale).rotate(tilt2)
                 )
-                if (die2 > 0) {
-                    IvoryDieFace(
-                        value = die2.coerceIn(1, 6),
-                        size = 42.dp,
-                        modifier = Modifier.scale(scale).rotate(tilt2)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(dieSize)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .border(1.dp, Color(0xFFFFD9A0).copy(alpha = 0.6f), RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "1 DIE",
+                        fontSize = 8.sp,
+                        color = Color(0xFFFFD9A0),
+                        fontWeight = FontWeight.ExtraBold
                     )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(Color.Black.copy(alpha = 0.3f))
-                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(9.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(text = "1 DIE", fontSize = 9.sp, color = Color(0xFFFFD9A0), fontWeight = FontWeight.Bold)
-                    }
                 }
+            }
+        }
+        // Subtle total pill in bottom-right when settled
+        if (!isRolling && lastRollTotal != 0) {
+            val isDoubles = die2 > 0 && die1 == die2
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(3.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MahoganyDark.copy(alpha = 0.90f))
+                    .border(0.8.dp, if (isDoubles) BrightGold else CarvedBronze, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = if (lastRollTotal > 0) "=$lastRollTotal" else "$lastRollTotal",
+                    fontSize = 8.sp,
+                    color = if (lastRollTotal > 0) BrightGold else Color(0xFFFF8A80),
+                    fontWeight = FontWeight.ExtraBold
+                )
             }
         }
     }
