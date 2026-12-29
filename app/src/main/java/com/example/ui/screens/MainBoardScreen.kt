@@ -80,10 +80,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ads.AdaptiveBannerSlot
+import com.example.domain.model.DiceSkin
 import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.ExplorerType
 import com.example.domain.model.GameSpeed
 import com.example.domain.model.GlobalWeather
+import com.example.domain.model.HopTrailStyle
 import com.example.domain.model.PlayMode
 import com.example.domain.model.PlayerState
 import com.example.domain.model.StatusType
@@ -98,6 +100,7 @@ import com.example.ui.components.JewelActionButton
 import com.example.ui.components.TabletopPlayerStation
 import com.example.ui.components.VerticalTrailBoard
 import com.example.ui.components.VfxBurstOverlay
+import com.example.ui.components.WeatherAtmosphereOverlay
 import com.example.ui.components.WoodenDiceTray
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CarvedBronze
@@ -135,7 +138,10 @@ fun MainBoardScreen(
     onOpenLog: () -> Unit,
     onCycleSpeed: () -> Unit = {},
     onInspectPlayer: (Int) -> Unit = {},
-    onPeekTile: (Int) -> Unit = {}
+    onPeekTile: (Int) -> Unit = {},
+    equippedDiceSkin: DiceSkin = DiceSkin.IVORY_BONE,
+    equippedHopTrail: HopTrailStyle = HopTrailStyle.CLASSIC,
+    onSelectGearTooltip: (String?) -> Unit = {}
 ) {
     val gs = uiState.gameState
     val site = ExpeditionSites.byId(gs.siteId)
@@ -210,6 +216,11 @@ fun MainBoardScreen(
                                 onUseAbility = onUseAbility,
                                 onOpenTactics = onOpenTactics,
                                 onInspectPlayer = onInspectPlayer,
+                                turnFlashSeqId = gs.turnFlashSeqId,
+                                diceSkin = equippedDiceSkin,
+                                showCalloutPill = uiState.showDiceCalloutPill,
+                                rollBreakdown = gs.lastRollBreakdown,
+                                hasBounty = gs.bountyPlayerId == p.id,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -244,6 +255,7 @@ fun MainBoardScreen(
                     pawnTileOverrides = uiState.pawnTileOverrides,
                     trailTiles = uiState.trailTiles,
                     targetBeaconTile = uiState.targetBeaconTile,
+                    hopTrailStyle = equippedHopTrail,
                     onTileClick = onPeekTile,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -309,7 +321,7 @@ fun MainBoardScreen(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "RD ${gs.roundNumber} • ${actor?.tileIndex ?: 0}/${BoardGenerator.TOTAL_TILES}",
+                                text = "RD ${gs.roundNumber} • ${actor?.tileIndex ?: 0}/${gs.goalTile}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = BrightGold,
                                 fontWeight = FontWeight.Bold,
@@ -500,6 +512,12 @@ fun MainBoardScreen(
                     }
                 }
 
+                // Full-Screen Weather Atmosphere Overlay (Monsoon rain, Eclipse vignette, Sunlit rays)
+                WeatherAtmosphereOverlay(
+                    weather = gs.weather,
+                    modifier = Modifier.fillMaxSize()
+                )
+
                 // Kinetic Full-Screen VFX Burst Layer
                 VfxBurstOverlay(
                     vfx = gs.activeVfx,
@@ -563,6 +581,11 @@ fun MainBoardScreen(
                             onUseAbility = onUseAbility,
                             onOpenTactics = onOpenTactics,
                             onInspectPlayer = onInspectPlayer,
+                            turnFlashSeqId = gs.turnFlashSeqId,
+                            diceSkin = equippedDiceSkin,
+                            showCalloutPill = uiState.showDiceCalloutPill,
+                            rollBreakdown = gs.lastRollBreakdown,
+                            hasBounty = gs.bountyPlayerId == p.id,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -684,6 +707,73 @@ fun MainBoardScreen(
                     }
                 }
 
+                // Tap-to-preview combo tooltip bar when a carried gear chip is tapped
+                if (actor != null && uiState.selectedGearTooltip != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(EmeraldDeep.copy(alpha = 0.96f))
+                            .border(1.dp, BrightGold)
+                            .clickable { onSelectGearTooltip(null) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = uiState.selectedGearTooltip,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrightGold,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                if (actor != null && actor.inventory.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MahoganyDark)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("COMBOS:", fontSize = 8.sp, color = ParchmentMid, fontWeight = FontWeight.Bold)
+                        actor.inventory.forEach { item ->
+                            val hint = item.comboHint()
+                            val active = uiState.selectedGearTooltip == hint
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (active) BrightGold.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.35f))
+                                    .border(0.9.dp, if (active) BrightGold else CarvedBronze, RoundedCornerShape(6.dp))
+                                    .clickable { onSelectGearTooltip(hint) }
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(item.displayName, fontSize = 8.5.sp, color = if (active) BrightGold else ParchmentLight, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // Handheld dice breakdown callout pill right above the dock
+                if (uiState.showDiceCalloutPill && gs.lastRollBreakdown.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(EmeraldDeep.copy(alpha = 0.96f))
+                            .border(1.2.dp, BrightGold)
+                            .padding(vertical = 3.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = gs.lastRollBreakdown,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = BrightGold,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+
                 // 4. HANDHELD CARVED BOTTOM CONTROL DOCK
                 BottomDiceDock(
                     actor = actor,
@@ -693,6 +783,7 @@ fun MainBoardScreen(
                     isRolling = uiState.isDiceRolling,
                     isMoving = uiState.isAnimatingMove,
                     canRoll = canHumanAct,
+                    diceSkin = equippedDiceSkin,
                     onRollDice = onRollDice,
                     onOpenParty = { actor?.let { onInspectPlayer(it.id) } ?: onOpenTactics() },
                     onOpenLog = onOpenLog
@@ -920,6 +1011,7 @@ private fun BottomDiceDock(
     isRolling: Boolean,
     isMoving: Boolean,
     canRoll: Boolean,
+    diceSkin: DiceSkin = DiceSkin.IVORY_BONE,
     onRollDice: () -> Unit,
     onOpenParty: () -> Unit,
     onOpenLog: () -> Unit
@@ -948,7 +1040,7 @@ private fun BottomDiceDock(
             modifier = Modifier.testTag("dock_cards_button")
         )
 
-        // Upgraded Carved Mahogany Dice Tray with spring physics, 1 DIE badge & roll total chip!
+        // Upgraded Carved Mahogany Dice Tray with 3D tumbling dice & unlocked DiceSkin!
         WoodenDiceTray(
             die1 = die1,
             die2 = die2,
@@ -957,6 +1049,7 @@ private fun BottomDiceDock(
             onRollClick = onRollDice,
             dieSize = 34.dp,
             lastRollTotal = lastRollTotal,
+            skin = diceSkin,
             modifier = Modifier
                 .weight(1.05f)
                 .height(64.dp)

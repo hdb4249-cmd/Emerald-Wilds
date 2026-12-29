@@ -13,7 +13,13 @@ data class PlayerProfileEntity(
     val musicEnabled: Boolean = true,
     val sfxEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
-    val exactRollDefault: Boolean = false
+    val exactRollDefault: Boolean = false,
+    val ownedDiceSkinsCsv: String = "ivory_bone",
+    val equippedDiceSkin: String = "ivory_bone",
+    val ownedHopTrailsCsv: String = "classic",
+    val equippedHopTrail: String = "classic",
+    val lastDailyChestDayEpoch: Long = 0L,
+    val dailyBonusAdDayEpoch: Long = 0L
 )
 
 @Entity(tableName = "match_records")

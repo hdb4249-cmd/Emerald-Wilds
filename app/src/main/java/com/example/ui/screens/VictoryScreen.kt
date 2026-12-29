@@ -24,11 +24,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.MonetizationOn
+import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,10 +63,13 @@ import com.example.ui.theme.ParchmentMid
 fun VictoryScreen(
     gameState: GameState,
     progress: UserProgress,
+    victoryGoldDoubled: Boolean = false,
+    onWatchAdDoubleGold: () -> Unit = {},
     onPlayAgain: () -> Unit,
     onBackToLobby: () -> Unit
 ) {
     val site = ExpeditionSites.byId(gameState.siteId)
+    var exitLocked by remember(gameState.winnerId, gameState.roundNumber) { mutableStateOf(false) }
     val ranked = gameState.players.sortedWith(
         compareByDescending<com.example.domain.model.PlayerState> { it.id == gameState.winnerId }
             .thenBy { it.isEliminated }
@@ -118,30 +126,59 @@ fun VictoryScreen(
                     borderColor = BrightGold,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("GOLD BANKED", style = MaterialTheme.typography.labelSmall, color = ParchmentMid)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.MonetizationOn, contentDescription = null, tint = BrightGold, modifier = Modifier.size(22.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("+${gameState.matchGoldEarnedForBank} G", style = MaterialTheme.typography.headlineMedium, color = BrightGold)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = if (victoryGoldDoubled) "GOLD BANKED (2×)" else "GOLD BANKED",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (victoryGoldDoubled) EmeraldGlow else ParchmentMid
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.MonetizationOn, contentDescription = null, tint = BrightGold, modifier = Modifier.size(22.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    val displayedEarned = if (victoryGoldDoubled) gameState.matchGoldEarnedForBank * 2 else gameState.matchGoldEarnedForBank
+                                    Text("+$displayedEarned G", style = MaterialTheme.typography.headlineMedium, color = BrightGold)
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("TOTAL BANK", style = MaterialTheme.typography.labelSmall, color = ParchmentMid)
+                                Text("${progress.bankedGold} G", style = MaterialTheme.typography.titleLarge, color = EmeraldGlow)
+                                if (nextLocked != null) {
+                                    val rem = (nextLocked.unlockCost - progress.bankedGold).coerceAtLeast(0)
+                                    Text(
+                                        text = if (rem == 0) "${nextLocked.shortName} ready!" else "$rem G to ${nextLocked.shortName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = BrightGold
+                                    )
+                                }
                             }
                         }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("TOTAL BANK", style = MaterialTheme.typography.labelSmall, color = ParchmentMid)
-                            Text("${progress.bankedGold} G", style = MaterialTheme.typography.titleLarge, color = EmeraldGlow)
-                            if (nextLocked != null) {
-                                val rem = (nextLocked.unlockCost - progress.bankedGold).coerceAtLeast(0)
-                                Text(
-                                    text = if (rem == 0) "${nextLocked.shortName} ready!" else "$rem G to ${nextLocked.shortName}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = BrightGold
-                                )
-                            }
+                        if (gameState.matchGoldEarnedForBank > 0 && !victoryGoldDoubled) {
+                            JewelActionButton(
+                                text = "2× GOLD (+${gameState.matchGoldEarnedForBank} G) — WATCH AD",
+                                leadingIcon = Icons.Rounded.OndemandVideo,
+                                isGoldStyle = true,
+                                enabled = !exitLocked,
+                                onClick = onWatchAdDoubleGold,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("victory_double_gold_button")
+                            )
+                        } else if (victoryGoldDoubled) {
+                            Text(
+                                text = "✓ Bonus doubled gold added to your bank!",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldGlow,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
@@ -219,13 +256,25 @@ fun VictoryScreen(
                 JewelActionButton(
                     text = stringResource(R.string.action_back_to_lobby),
                     isGoldStyle = true,
-                    onClick = onBackToLobby,
+                    enabled = !exitLocked,
+                    onClick = {
+                        if (!exitLocked) {
+                            exitLocked = true
+                            onBackToLobby()
+                        }
+                    },
                     modifier = Modifier.weight(1f).height(52.dp).testTag("victory_lobby_button")
                 )
                 JewelActionButton(
                     text = stringResource(R.string.action_play_again),
                     leadingIcon = Icons.Rounded.Replay,
-                    onClick = onPlayAgain,
+                    enabled = !exitLocked,
+                    onClick = {
+                        if (!exitLocked) {
+                            exitLocked = true
+                            onPlayAgain()
+                        }
+                    },
                     modifier = Modifier.weight(1.2f).height(52.dp).testTag("victory_replay_button")
                 )
             }

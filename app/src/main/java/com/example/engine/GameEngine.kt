@@ -13,6 +13,7 @@ import com.example.domain.model.GameState
 import com.example.domain.model.GlobalWeather
 import com.example.domain.model.ItemType
 import com.example.domain.model.LobbySeatConfig
+import com.example.domain.model.MatchLength
 import com.example.domain.model.PendingCardState
 import com.example.domain.model.PlacedTrap
 import com.example.domain.model.PlayerState
@@ -33,10 +34,14 @@ data class DiceRollOutcome(
     val die2: Int,
     val totalMove: Int,
     val wasDoubles: Boolean,
-    val note: String
+    val note: String,
+    val breakdown: String = ""
 )
 
 object GameEngine {
+
+    const val GATE_BONUS_GOLD = 60
+    const val BOUNTY_GOLD = 75
 
     private val deckCursor = mutableMapOf<String, MutableList<TileEvent>>()
 
@@ -44,10 +49,11 @@ object GameEngine {
         seats: List<LobbySeatConfig>,
         siteId: String,
         exactRollRequired: Boolean,
-        seed: Long = System.currentTimeMillis()
+        seed: Long = System.currentTimeMillis(),
+        matchLength: MatchLength = MatchLength.FULL_100
     ): GameState {
         val site = ExpeditionSites.byId(siteId)
-        val tiles = BoardGenerator.generateBoard(site, seed)
+        val tiles = BoardGenerator.generateBoard(site, seed, matchLength.goalTile)
         deckCursor.clear()
 
         val players = seats.mapIndexed { idx, seat ->
@@ -72,6 +78,12 @@ object GameEngine {
         } else {
             "${site.name} • ${firstPlayer.name}'s turn — Tap ROLL DICE!"
         }
+        val lengthLabel = if (matchLength == MatchLength.SPRINT_50) "50-tile Sprint" else "100-tile trail (99 unique cards)"
+        val openingRevealed = withMapmakerReveal(
+            revealed = setOf(0, matchLength.goalTile),
+            player = firstPlayer,
+            goalTile = matchLength.goalTile
+        )
         return GameState(
             siteId = site.id,
             exactRollRequired = exactRollRequired,
@@ -81,9 +93,26 @@ object GameEngine {
             players = players,
             boardTiles = tiles,
             statusBanner = openingBanner,
-            recentLog = listOf("Expedition launched at ${site.name} (${site.twistBadge}) — 100-tile trail (99 unique cards)."),
-            revealedTiles = setOf(0, BoardGenerator.TOTAL_TILES)
+            recentLog = listOf("Expedition launched at ${site.name} (${site.twistBadge}) — $lengthLabel."),
+            revealedTiles = openingRevealed,
+            goalTile = matchLength.goalTile,
+            matchLength = matchLength,
+            claimedGates = emptySet(),
+            bountyPlayerId = null,
+            turnFlashSeqId = System.nanoTime()
         )
+    }
+
+    private fun withMapmakerReveal(
+        revealed: Set<Int>,
+        player: PlayerState,
+        goalTile: Int
+    ): Set<Int> {
+        if (player.explorer != ExplorerType.MAPMAKER || player.isEliminated) return revealed
+        val ahead = (1..3)
+            .map { player.tileIndex + it }
+            .filter { it in 1..goalTile }
+        return revealed + ahead
     }
 
     /**
@@ -101,7 +130,7 @@ object GameEngine {
 
     fun calculateRoll(player: PlayerState, random: Random = Random.Default): DiceRollOutcome {
         if (player.hasStatus(StatusType.ROOTED)) {
-            return DiceRollOutcome(1, 1, 0, false, "Rooted! Movement skipped.")
+            return DiceRollOutcome(1, 1, 0, false, "Rooted! Movement skipped.", "ROOTED (0)")
         }
         var d1 = random.nextInt(1, 7)
         var d2 = if (player.hasStatus(StatusType.SLOWED)) 0 else random.nextInt(1, 7)
@@ -116,6 +145,9 @@ object GameEngine {
             note = "Lucky Roll!"
         }
 
+        var move: Int
+        val baseFormula: String
+        val wasDoubles: Boolean
         if (player.hasStatus(StatusType.PHANTOM_DICE)) {
             val p1 = random.nextInt(1, 7)
             val p2 = random.nextInt(1, 7)
@@ -126,50 +158,118 @@ object GameEngine {
                 p2 == p3 -> Triple(p2, p3, true)
                 else -> Triple(p1, p2, false)
             }
-            return DiceRollOutcome(
-                die1 = shown1,
-                die2 = shown2,
-                totalMove = if (matched) 6 else -2,
-                wasDoubles = matched,
-                note = if (matched) "Phantom [$p1,$p2,$p3] match! +6 tiles!" else "Phantom [$p1,$p2,$p3] miss! -2 tiles"
-            )
+            d1 = shown1
+            d2 = shown2
+            move = if (matched) 6 else -2
+            wasDoubles = matched
+            baseFormula = if (matched) "PHANTOM (+6)" else "PHANTOM (-2)"
+            note = if (matched) "Phantom [$p1,$p2,$p3] match! +6!" else "Phantom [$p1,$p2,$p3] miss! -2"
+        } else {
+            move = d1 + d2
+            baseFormula = if (d2 > 0) "$d1 + $d2" else "1 Die"
+            wasDoubles = d2 > 0 && d1 == d2
         }
 
-        var move = d1 + d2
+        val modParts = mutableListOf<String>()
         if (player.hasStatus(StatusType.CAPPED_FOUR) && move > 4) {
             move = 4
             note = (if (note.isEmpty()) "" else "$note · ") + "Shattered Compass cap (4)"
+            modParts += "Cap 4"
         }
-        val wasDoubles = d2 > 0 && d1 == d2
-        if (wasDoubles && player.explorer == ExplorerType.SAFARI_SCOUT) {
+        if (!player.hasStatus(StatusType.PHANTOM_DICE) && wasDoubles && player.explorer == ExplorerType.SAFARI_SCOUT) {
             move += 1
             note = (if (note.isEmpty()) "" else "$note · ") + "Scout doubles +1!"
+            modParts += "+1 Scout"
         }
         if (player.hasStatus(StatusType.SWIFT)) {
             move += 2
             note = (if (note.isEmpty()) "" else "$note · ") + "Swift +2"
+            modParts += "+2 Swift"
         }
         if (player.dashBonus > 0) {
             move += player.dashBonus
             note = (if (note.isEmpty()) "" else "$note · ") + "Dash +${player.dashBonus}"
+            modParts += "+${player.dashBonus} Dash"
         }
         if (player.hasStatus(StatusType.CONFUSED)) {
             move = -move.coerceAtLeast(1)
-            note = "Confused! Moving backward!"
+            note = (if (note.isEmpty()) "" else "$note · ") + "Confused! Moving backward!"
+            modParts += "Confused"
         }
-        return DiceRollOutcome(d1, d2.coerceAtLeast(0), move, wasDoubles, note)
+        val suffix = if (modParts.isNotEmpty()) " (${modParts.joinToString(", ")})" else ""
+        val breakdown = when {
+            player.hasStatus(StatusType.PHANTOM_DICE) -> "$baseFormula = $move$suffix"
+            d2 > 0 -> "$baseFormula = $move$suffix"
+            else -> "$d1 = $move$suffix"
+        }
+        return DiceRollOutcome(d1, d2.coerceAtLeast(0), move, wasDoubles, note, breakdown)
     }
 
-    fun computeTargetTile(current: Int, delta: Int, exactRollRequired: Boolean): Int {
+    fun computeTargetTile(
+        current: Int,
+        delta: Int,
+        exactRollRequired: Boolean,
+        goalTile: Int = BoardGenerator.TOTAL_TILES
+    ): Int {
         val raw = current + delta
         if (raw <= 0) return 0
-        if (raw <= BoardGenerator.TOTAL_TILES) return raw
+        if (raw <= goalTile) return raw
         return if (exactRollRequired) {
-            val overshoot = raw - BoardGenerator.TOTAL_TILES
-            (BoardGenerator.TOTAL_TILES - overshoot).coerceAtLeast(0)
+            val overshoot = raw - goalTile
+            (goalTile - overshoot).coerceAtLeast(0)
         } else {
-            BoardGenerator.TOTAL_TILES
+            goalTile
         }
+    }
+
+    fun checkMilestoneGateCrossing(
+        state: GameState,
+        playerIdx: Int,
+        newTileIndex: Int
+    ): Pair<GameState, String?> {
+        val unclaimedGate = state.matchLength.gateTiles.firstOrNull { gate ->
+            newTileIndex >= gate && gate !in state.claimedGates
+        } ?: return state to null
+
+        val player = state.players.getOrNull(playerIdx) ?: return state to null
+        val players = state.players.toMutableList()
+        val gateName = when (unclaimedGate) {
+            25 -> "Hanging Rope Bridge"
+            50 -> "Mossy Sunken Arch"
+            75 -> "Obsidian Guardian Gate"
+            else -> "Milestone Gate #$unclaimedGate"
+        }
+        val bonus = GATE_BONUS_GOLD
+        players[playerIdx] = player.copy(gold = player.gold + bonus)
+        val msg = "GATE #$unclaimedGate ($gateName)! ${player.name} claims +${bonus}G First-Explorer Bonus!"
+        val updated = state.copy(
+            players = players,
+            claimedGates = state.claimedGates + unclaimedGate,
+            statusBanner = msg,
+            recentLog = (listOf(msg) + state.recentLog).take(12),
+            activeVfx = ActiveVfx(
+                kind = VfxKind.GOLD,
+                message = "GATE #$unclaimedGate +${bonus}G!",
+                tileIndex = unclaimedGate,
+                accentHex = 0xFFFFD66B
+            ),
+            floatingPopups = listOf(FloatingPopup(tileIndex = unclaimedGate, text = "GATE +${bonus}G!", colorHex = 0xFFFFD66B))
+        )
+        return updated to msg
+    }
+
+    fun updateLeaderBounty(state: GameState): GameState {
+        val alive = state.players.filter { !it.isEliminated }.sortedByDescending { it.tileIndex }
+        if (alive.size < 2) return state.copy(bountyPlayerId = null)
+        val leader = alive[0]
+        val second = alive[1]
+        val threshold = state.matchLength.bountyLeadThreshold
+        val newBountyId = if (leader.tileIndex > 0 && leader.tileIndex - second.tileIndex >= threshold) {
+            leader.id
+        } else {
+            null
+        }
+        return if (newBountyId == state.bountyPlayerId) state else state.copy(bountyPlayerId = newBountyId)
     }
 
     fun scaleGoldForPlayer(player: PlayerState, baseGold: Int, site: ExpeditionSite): Int {
@@ -240,15 +340,17 @@ object GameEngine {
                 if (targetIdx < 0) return state to "Pick an active rival to help."
                 val target = players[targetIdx]
                 val goodwill = scaleGoldForPlayer(updatedActor, 15, ExpeditionSites.byId(state.siteId))
+                val healed = target.hearts < target.maxHearts
                 players[targetIdx] = target.copy(
-                    hearts = (target.hearts + if (target.hearts < target.maxHearts) 1 else 0),
+                    hearts = target.hearts + if (healed) 1 else 0,
                     statuses = addOrRefreshStatus(target.statuses, StatusType.SHIELDED, 2)
                 )
                 players[state.activePlayerIndex] = updatedActor.copy(
                     gold = updatedActor.gold + goodwill,
                     stats = updatedActor.stats.copy(rivalsHelped = updatedActor.stats.rivalsHelped + 1)
                 )
-                val msg = "${actor.name} helped ${target.name}! (+Shield & +${goodwill}G goodwill)"
+                val healNote = if (healed) "+1 Heart, " else ""
+                val msg = "${actor.name} helped ${target.name}! (${healNote}+Shield & +${goodwill}G goodwill)"
                 state.copy(
                     players = players,
                     statusBanner = msg,
@@ -273,21 +375,32 @@ object GameEngine {
                         activeVfx = ActiveVfx(kind = VfxKind.OBSTRUCT, message = "SHIELD BLOCKED!", targetPlayerId = target.id, accentHex = 0xFF56D2FF)
                     ) to msg
                 } else {
+                    val bountyClaimed = state.bountyPlayerId == target.id
+                    val bountyBonus = if (bountyClaimed) BOUNTY_GOLD else 0
                     players[targetIdx] = target.copy(
                         gold = target.gold - stolen,
                         tileIndex = backTile
                     )
                     players[state.activePlayerIndex] = updatedActor.copy(
-                        gold = updatedActor.gold + stolen,
+                        gold = updatedActor.gold + stolen + bountyBonus,
                         stats = updatedActor.stats.copy(backstabsLanded = updatedActor.stats.backstabsLanded + 1)
                     )
-                    val msg = "${actor.name} backstabbed ${target.name}! Stole ${stolen}G & pushed back 2 tiles!"
+                    val bountyNote = if (bountyClaimed) " +${BOUNTY_GOLD}G BOUNTY CLAIMED!" else ""
+                    val msg = "${actor.name} backstabbed ${target.name}! Stole ${stolen}G & pushed back 2 tiles!$bountyNote"
+                    val popups = mutableListOf(FloatingPopup(tileIndex = backTile, text = "-${stolen}G · -2", colorHex = 0xFFFF5E5B))
+                    if (bountyClaimed) popups += FloatingPopup(tileIndex = actor.tileIndex, text = "BOUNTY +${BOUNTY_GOLD}G!", colorHex = 0xFFFFD66B)
                     state.copy(
                         players = players,
+                        bountyPlayerId = if (bountyClaimed) null else state.bountyPlayerId,
                         statusBanner = msg,
                         recentLog = (listOf(msg) + state.recentLog).take(12),
-                        activeVfx = ActiveVfx(kind = VfxKind.BACKSTAB, message = "BACKSTAB! -${stolen}G", targetPlayerId = target.id, accentHex = 0xFFE04848),
-                        floatingPopups = listOf(FloatingPopup(tileIndex = backTile, text = "-${stolen}G · -2", colorHex = 0xFFFF5E5B)),
+                        activeVfx = ActiveVfx(
+                            kind = if (bountyClaimed) VfxKind.GOLD else VfxKind.BACKSTAB,
+                            message = if (bountyClaimed) "BOUNTY +${BOUNTY_GOLD}G!" else "BACKSTAB! -${stolen}G",
+                            targetPlayerId = target.id,
+                            accentHex = if (bountyClaimed) 0xFFFFD66B else 0xFFE04848
+                        ),
+                        floatingPopups = popups,
                         shakeTriggerId = System.nanoTime()
                     ) to msg
                 }
@@ -295,9 +408,9 @@ object GameEngine {
 
             TacticalActionType.OBSTRUCT -> {
                 val targetIdx = players.indexOfFirst { it.id == targetPlayerId && it.id != actor.id && !it.isEliminated }
-                val tileToBlock = targetTileIndex?.coerceIn(1, BoardGenerator.TOTAL_TILES - 1)
-                    ?: targetIdx.takeIf { it >= 0 }?.let { (players[it].tileIndex + 3).coerceIn(1, BoardGenerator.TOTAL_TILES - 1) }
-                    ?: ((actor.tileIndex + 4).coerceIn(1, BoardGenerator.TOTAL_TILES - 1))
+                val tileToBlock = targetTileIndex?.coerceIn(1, state.goalTile - 1)
+                    ?: targetIdx.takeIf { it >= 0 }?.let { (players[it].tileIndex + 3).coerceIn(1, state.goalTile - 1) }
+                    ?: ((actor.tileIndex + 4).coerceIn(1, state.goalTile - 1))
 
                 if (targetIdx >= 0) {
                     val target = players[targetIdx]
@@ -319,7 +432,7 @@ object GameEngine {
             }
 
             TacticalActionType.SET_TRAP -> {
-                val tile = targetTileIndex?.coerceIn(1, BoardGenerator.TOTAL_TILES - 1)
+                val tile = targetTileIndex?.coerceIn(1, state.goalTile - 1)
                     ?: findSmartTrapTile(state, actor)
                 traps.removeAll { it.tileIndex == tile }
                 traps.add(
@@ -397,7 +510,7 @@ object GameEngine {
             ExplorerType.MAPMAKER -> {
                 val nextGreen = state.boardTiles
                     .firstOrNull { it.index > actor.tileIndex && it.index <= actor.tileIndex + 5 && it.type == TileType.GREEN }
-                    ?.index ?: (actor.tileIndex + 3).coerceAtMost(BoardGenerator.TOTAL_TILES)
+                    ?.index ?: (actor.tileIndex + 3).coerceAtMost(state.goalTile)
                 updatedActor = actor.copy(
                     tileIndex = nextGreen,
                     activeCooldown = actor.explorer.activeCooldownTurns
@@ -448,6 +561,7 @@ object GameEngine {
         var updatedPlayer = player
         var vfx: ActiveVfx? = null
 
+        var bountyClaimed = false
         val hitTrap = traps.firstOrNull { it.tileIndex == tileIndex && it.ownerId != player.id }
         if (hitTrap != null) {
             traps.remove(hitTrap)
@@ -460,7 +574,11 @@ object GameEngine {
                 val ownerIdx = players.indexOfFirst { it.id == hitTrap.ownerId }
                 if (ownerIdx >= 0) {
                     val owner = players[ownerIdx]
-                    players[ownerIdx] = owner.copy(stats = owner.stats.copy(trapsSprung = owner.stats.trapsSprung + 1))
+                    bountyClaimed = state.bountyPlayerId == player.id
+                    players[ownerIdx] = owner.copy(
+                        gold = owner.gold + if (bountyClaimed) BOUNTY_GOLD else 0,
+                        stats = owner.stats.copy(trapsSprung = owner.stats.trapsSprung + 1)
+                    )
                 }
                 when (hitTrap.type) {
                     TrapType.SNARE_TRAP -> {
@@ -488,7 +606,15 @@ object GameEngine {
                         notes += "SPRUNG! ${hitTrap.ownerName}'s Quicksand slowed you & took ${lost}G!"
                     }
                 }
-                vfx = ActiveVfx(kind = VfxKind.TRAP_SNAP, message = "TRAP SPRUNG!", tileIndex = tileIndex, accentHex = 0xFFB566F2)
+                if (bountyClaimed) {
+                    notes += "${hitTrap.ownerName} claimed the +${BOUNTY_GOLD}G BOUNTY!"
+                }
+                vfx = ActiveVfx(
+                    kind = if (bountyClaimed) VfxKind.GOLD else VfxKind.TRAP_SNAP,
+                    message = if (bountyClaimed) "BOUNTY +${BOUNTY_GOLD}G!" else "TRAP SPRUNG!",
+                    tileIndex = tileIndex,
+                    accentHex = if (bountyClaimed) 0xFFFFD66B else 0xFFB566F2
+                )
             }
         }
 
@@ -511,10 +637,17 @@ object GameEngine {
             players = players,
             traps = traps,
             obstructions = obs,
+            bountyPlayerId = if (bountyClaimed) null else state.bountyPlayerId,
             statusBanner = joined,
             recentLog = (listOf(joined) + state.recentLog).take(12),
             activeVfx = vfx,
-            floatingPopups = listOf(FloatingPopup(tileIndex = tileIndex, text = if (hitTrap != null) "TRAP!" else "BLOCKED!", colorHex = 0xFFFF6FE3)),
+            floatingPopups = listOf(
+                FloatingPopup(
+                    tileIndex = tileIndex,
+                    text = if (bountyClaimed) "BOUNTY +${BOUNTY_GOLD}G!" else if (hitTrap != null) "TRAP!" else "BLOCKED!",
+                    colorHex = if (bountyClaimed) 0xFFFFD66B else 0xFFFF6FE3
+                )
+            ),
             shakeTriggerId = if (hitTrap != null) System.nanoTime() else state.shakeTriggerId
         ) to joined
     }
@@ -536,7 +669,7 @@ object GameEngine {
         val revealedSet = state.revealedTiles + tile.index
 
         // Check Temple Victory first
-        if (tile.index >= BoardGenerator.TOTAL_TILES && player.hearts > 0) {
+        if (tile.index >= state.goalTile && player.hearts > 0) {
             val bankGold = ((player.gold * 0.6f) + 120 * site.rewardMultiplier).toInt()
             return state.copy(
                 turnPhase = TurnPhase.VICTORY,
@@ -842,7 +975,7 @@ object GameEngine {
                     p = p.copy(gold = p.gold + g); notes += "Banked +${g}G safely."
                 }
                 "B06" -> if (choiceId == "dash") {
-                    p = p.copy(hearts = (p.hearts - 1).coerceAtLeast(0), tileIndex = computeTargetTile(p.tileIndex, 6, state.exactRollRequired))
+                    p = p.copy(hearts = (p.hearts - 1).coerceAtLeast(0), tileIndex = computeTargetTile(p.tileIndex, 6, state.exactRollRequired, state.goalTile))
                     notes += "Traded 1 Heart for +6 tiles!"
                 } else if (p.gold >= 60) {
                     p = p.copy(gold = p.gold - 60, hearts = (p.hearts + 1).coerceAtMost(p.maxHearts))
@@ -870,12 +1003,12 @@ object GameEngine {
                     p = p.copy(gold = p.gold + g); notes += "Skipped auction (+${g}G)."
                 }
                 "B12" -> if (choiceId == "safe") {
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 2, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 2, state.exactRollRequired, state.goalTile))
                     notes += "Safe swing: +2 tiles."
                 } else {
                     val win = random.nextBoolean()
                     val delta = if (win) 6 else -3
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired, state.goalTile))
                     notes += if (win) "Epic swing! +6 tiles!" else "Rope snapped! -3 tiles."
                 }
                 "B13" -> if (choiceId == "sun") {
@@ -911,14 +1044,14 @@ object GameEngine {
                         p.copy(gold = p.gold + g, statuses = addOrRefreshStatus(p.statuses, StatusType.HEXED, 3, skipNextTick = true))
                     }
                 } else {
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 1, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 1, state.exactRollRequired, state.goalTile))
                     notes += "Walked safely (+1 tile)."
                 }
                 "B22" -> if (choiceId == "emerald") {
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 4, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 4, state.exactRollRequired, state.goalTile))
                     notes += "Correct riddle! +4 tiles."
                 } else {
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, -2, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, -2, state.exactRollRequired, state.goalTile))
                     notes += "Wrong answer! -2 tiles."
                 }
                 "B23" -> if (choiceId == "pull") {
@@ -928,13 +1061,13 @@ object GameEngine {
                         notes += "Pulled ${players[leaderIdx].name} back 3 tiles!"
                     }
                 } else {
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 3, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 3, state.exactRollRequired, state.goalTile))
                     notes += "Boosted forward +3 tiles!"
                 }
                 "B25" -> {
                     val lucky = (choiceId == "left" && random.nextFloat() < 0.7f) || (choiceId == "right" && random.nextFloat() < 0.45f)
                     val delta = if (lucky) 4 else -2
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired, state.goalTile))
                     notes += if (lucky) "Tablet glowed emerald! +4 tiles!" else "Tablet cracked! -2 tiles."
                 }
             }
@@ -943,7 +1076,7 @@ object GameEngine {
                 EventEffectType.MOVE_DELTA -> {
                     var delta = event.magnitude
                     if (delta < 0) delta -= eclipsePenalty
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired, state.goalTile))
                     notes += if (delta >= 0) "Moved +$delta tiles." else "Pushed back ${abs(delta)} tiles."
                     if (event.secondaryMagnitude > 0) {
                         if (event.id == "G19") {
@@ -991,17 +1124,20 @@ object GameEngine {
                     if (event.magnitude < 0) {
                         val torchSafe = event.id == "R24" && p.hasItem(ItemType.TORCH)
                         if (torchSafe) {
-                            notes += "Torch repelled Shadow Stalker!"
+                            p = p.copy(inventory = p.inventory - ItemType.TORCH)
+                            notes += "Torch repelled Shadow Stalker! (Used up)"
                         } else {
                             p = p.copy(hearts = (p.hearts + event.magnitude).coerceAtLeast(0))
                             notes += "Lost ${abs(event.magnitude)} Heart."
-                            if (event.secondaryMagnitude < 0) {
-                                if (event.id == "R12" || event.id == "R26") {
-                                    p = p.copy(gold = (p.gold + event.secondaryMagnitude).coerceAtLeast(0))
-                                    notes += "Dropped ${abs(event.secondaryMagnitude)}G."
-                                } else {
-                                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, event.secondaryMagnitude - eclipsePenalty, state.exactRollRequired))
-                                    notes += "Pushed back ${abs(event.secondaryMagnitude)} tiles."
+                            if (event.goldDelta != 0) {
+                                p = p.copy(gold = (p.gold + event.goldDelta).coerceAtLeast(0))
+                                notes += if (event.goldDelta < 0) "Dropped ${abs(event.goldDelta)}G." else "+${event.goldDelta}G."
+                            }
+                            if (event.moveDelta != 0) {
+                                val isAlone = aliveOtherIndices(players, pIdx).none { players[it].tileIndex == p.tileIndex }
+                                if (event.id != "R14" || isAlone) {
+                                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, event.moveDelta - eclipsePenalty, state.exactRollRequired, state.goalTile))
+                                    notes += if (event.moveDelta < 0) "Pushed back ${abs(event.moveDelta)} tiles." else "+${event.moveDelta} tiles."
                                 }
                             }
                             event.statusApplied?.let {
@@ -1076,7 +1212,7 @@ object GameEngine {
                 EventEffectType.NEXT_GREEN -> {
                     val target = state.boardTiles.firstOrNull {
                         it.index > p.tileIndex && it.index <= p.tileIndex + event.magnitude && it.type == TileType.GREEN
-                    }?.index ?: computeTargetTile(p.tileIndex, 3, state.exactRollRequired)
+                    }?.index ?: computeTargetTile(p.tileIndex, 3, state.exactRollRequired, state.goalTile)
                     p = p.copy(tileIndex = target)
                     notes += "Guided to Green Tile #$target!"
                 }
@@ -1089,7 +1225,7 @@ object GameEngine {
                 }
                 EventEffectType.STAMPEDE_KNOCK -> {
                     val origin = p.tileIndex
-                    p = p.copy(tileIndex = computeTargetTile(origin, event.magnitude - eclipsePenalty, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(origin, event.magnitude - eclipsePenalty, state.exactRollRequired, state.goalTile))
                     aliveOtherIndices(players, pIdx).filter { abs(players[it].tileIndex - origin) <= 3 }
                         .forEach { idx ->
                             players[idx] = players[idx].copy(tileIndex = (players[idx].tileIndex - 2).coerceAtLeast(0))
@@ -1098,7 +1234,7 @@ object GameEngine {
                 }
                 EventEffectType.FLASH_FLOOD -> {
                     val origin = p.tileIndex
-                    p = p.copy(tileIndex = computeTargetTile(origin, event.magnitude - eclipsePenalty, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(origin, event.magnitude - eclipsePenalty, state.exactRollRequired, state.goalTile))
                     aliveOtherIndices(players, pIdx).filter { players[it].tileIndex < origin }
                         .forEach { idx ->
                             players[idx] = players[idx].copy(tileIndex = (players[idx].tileIndex - 1).coerceAtLeast(0))
@@ -1107,7 +1243,7 @@ object GameEngine {
                 }
                 EventEffectType.QUAKE -> {
                     val origin = p.tileIndex
-                    p = p.copy(tileIndex = computeTargetTile(origin, event.magnitude - eclipsePenalty, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(origin, event.magnitude - eclipsePenalty, state.exactRollRequired, state.goalTile))
                     aliveOtherIndices(players, pIdx).filter { abs(players[it].tileIndex - origin) <= 3 }
                         .forEach { idx ->
                             players[idx] = players[idx].copy(tileIndex = (players[idx].tileIndex - 2).coerceAtLeast(0))
@@ -1118,7 +1254,7 @@ object GameEngine {
                     if (p.gold >= 80) {
                         p = p.copy(gold = p.gold - 80); notes += "Paid 80G toll to pass."
                     } else {
-                        p = p.copy(tileIndex = computeTargetTile(p.tileIndex, -4, state.exactRollRequired))
+                        p = p.copy(tileIndex = computeTargetTile(p.tileIndex, -4, state.exactRollRequired, state.goalTile))
                         notes += "Couldn't pay toll — retreated 4 tiles."
                     }
                 }
@@ -1126,14 +1262,14 @@ object GameEngine {
                     val dir = if (random.nextBoolean()) event.magnitude else -event.magnitude
                     aliveIndices(players).forEach { idx ->
                         val pl = if (idx == pIdx) p else players[idx]
-                        val updated = pl.copy(tileIndex = computeTargetTile(pl.tileIndex, dir, state.exactRollRequired))
+                        val updated = pl.copy(tileIndex = computeTargetTile(pl.tileIndex, dir, state.exactRollRequired, state.goalTile))
                         if (idx == pIdx) p = updated else players[idx] = updated
                     }
                     notes += if (dir > 0) "All active explorers surged +$dir!" else "All active explorers slid $dir!"
                 }
                 EventEffectType.TELEPORT_RANDOM -> {
                     val delta = random.nextInt(event.secondaryMagnitude, event.magnitude + 1)
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired, state.goalTile))
                     notes += when {
                         delta > 0 -> "Portal jumped +$delta tiles!"
                         delta < 0 -> "Portal dropped $delta tiles!"
@@ -1147,12 +1283,12 @@ object GameEngine {
                         val loseMove = event.secondaryMagnitude.takeIf { it < 0 } ?: -2
                         val r1 = random.nextInt(1, 7); val r2 = random.nextInt(1, 7)
                         if (r1 >= r2) {
-                            p = p.copy(tileIndex = computeTargetTile(p.tileIndex, winMove, state.exactRollRequired))
-                            players[rivalIdx] = players[rivalIdx].copy(tileIndex = computeTargetTile(players[rivalIdx].tileIndex, loseMove, state.exactRollRequired))
+                            p = p.copy(tileIndex = computeTargetTile(p.tileIndex, winMove, state.exactRollRequired, state.goalTile))
+                            players[rivalIdx] = players[rivalIdx].copy(tileIndex = computeTargetTile(players[rivalIdx].tileIndex, loseMove, state.exactRollRequired, state.goalTile))
                             notes += "Won duel ($r1 vs $r2)! You +$winMove, ${players[rivalIdx].name} $loseMove."
                         } else {
-                            p = p.copy(tileIndex = computeTargetTile(p.tileIndex, loseMove, state.exactRollRequired))
-                            players[rivalIdx] = players[rivalIdx].copy(tileIndex = computeTargetTile(players[rivalIdx].tileIndex, winMove, state.exactRollRequired))
+                            p = p.copy(tileIndex = computeTargetTile(p.tileIndex, loseMove, state.exactRollRequired, state.goalTile))
+                            players[rivalIdx] = players[rivalIdx].copy(tileIndex = computeTargetTile(players[rivalIdx].tileIndex, winMove, state.exactRollRequired, state.goalTile))
                             notes += "Lost duel ($r1 vs $r2) to ${players[rivalIdx].name} ($loseMove / +$winMove)."
                         }
                     } else {
@@ -1180,7 +1316,7 @@ object GameEngine {
                 EventEffectType.ECHO_DRUMS -> {
                     val roll = random.nextInt(1, 7)
                     val delta = if (roll % 2 == 0) roll else -roll
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired))
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired, state.goalTile))
                     notes += "Drums rolled $roll (${if (delta > 0) "+$delta" else "$delta"} tiles)."
                 }
                 EventEffectType.TRANSFER_DEBUFF -> {
@@ -1198,7 +1334,7 @@ object GameEngine {
                 EventEffectType.MIRAGE -> {
                     if (random.nextBoolean()) {
                         val target = state.boardTiles.firstOrNull { it.index > p.tileIndex && it.type == TileType.GREEN }?.index
-                            ?: (p.tileIndex + 3).coerceAtMost(BoardGenerator.TOTAL_TILES)
+                            ?: (p.tileIndex + 3).coerceAtMost(state.goalTile)
                         p = p.copy(tileIndex = target); notes += "Mirage boon! Jumped to #$target."
                     } else {
                         val target = state.boardTiles.lastOrNull { it.index < p.tileIndex && it.type == TileType.RED }?.index
@@ -1208,7 +1344,7 @@ object GameEngine {
                 }
                 EventEffectType.TIME_WARP -> {
                     val g = scaleGoldForPlayer(p, event.secondaryMagnitude, site)
-                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, event.magnitude, state.exactRollRequired), gold = p.gold + g)
+                    p = p.copy(tileIndex = computeTargetTile(p.tileIndex, event.magnitude, state.exactRollRequired, state.goalTile), gold = p.gold + g)
                     notes += "Time Warp! +${event.magnitude} tiles & +${g}G."
                 }
                 EventEffectType.CARAVAN_TAX -> {
@@ -1231,7 +1367,7 @@ object GameEngine {
                     if (gained > 0) {
                         p = p.copy(gold = p.gold + gained); notes += "Collected ${gained}G in tolls!"
                     } else {
-                        p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 4, state.exactRollRequired))
+                        p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 4, state.exactRollRequired, state.goalTile))
                         notes += "Trailing explorer surged +4 tiles!"
                     }
                 }
@@ -1263,14 +1399,14 @@ object GameEngine {
                 EventEffectType.MYSTERY_POTION -> {
                     when (random.nextInt(4)) {
                         0 -> { p = p.copy(hearts = (p.hearts + 2).coerceAtMost(p.maxHearts)); notes += "Potion healed +2 Hearts!" }
-                        1 -> { p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 5, state.exactRollRequired)); notes += "Potion zoomed +5 tiles!" }
+                        1 -> { p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 5, state.exactRollRequired, state.goalTile)); notes += "Potion zoomed +5 tiles!" }
                         2 -> { p = p.copy(statuses = addOrRefreshStatus(p.statuses, StatusType.POISONED, 2, skipNextTick = true)); notes += "Potion was toxic (Poisoned)!" }
                         else -> { p = p.copy(statuses = addOrRefreshStatus(p.statuses, StatusType.CONFUSED, 1, skipNextTick = true)); notes += "Potion spun your head (Confused)!" }
                     }
                 }
                 EventEffectType.SITE_PUNISHMENT -> {
                     if (event.id == "S_VC_R") p = p.copy(hearts = (p.hearts - 1).coerceAtLeast(0))
-                    else p = p.copy(tileIndex = computeTargetTile(p.tileIndex, event.magnitude, state.exactRollRequired))
+                    else p = p.copy(tileIndex = computeTargetTile(p.tileIndex, event.magnitude, state.exactRollRequired, state.goalTile))
                     p = p.copy(gold = (p.gold + event.secondaryMagnitude).coerceAtLeast(0))
                     event.statusApplied?.let { p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, 2, skipNextTick = true)) }
                     notes += "${site.sitePunishmentTitle}: ${event.description}"
@@ -1278,7 +1414,7 @@ object GameEngine {
                 EventEffectType.SITE_REWARD -> {
                     val g = scaleGoldForPlayer(p, event.secondaryMagnitude, site)
                     p = p.copy(
-                        tileIndex = computeTargetTile(p.tileIndex, event.magnitude, state.exactRollRequired),
+                        tileIndex = computeTargetTile(p.tileIndex, event.magnitude, state.exactRollRequired, state.goalTile),
                         gold = p.gold + g,
                         tacticalCharges = (p.tacticalCharges + 1).coerceAtMost(2)
                     )
@@ -1318,10 +1454,16 @@ object GameEngine {
             notes += "(Ruins +20G)"
         }
 
-        // Apply triggered Combo bonuses
+        // Apply triggered Combo bonuses & single-use gear consumption
         combos.forEach { combo ->
-            if (combo.bonusTiles > 0) p = p.copy(tileIndex = computeTargetTile(p.tileIndex, combo.bonusTiles, state.exactRollRequired))
-            if (combo.bonusGold > 0) p = p.copy(gold = p.gold + combo.bonusGold)
+            combo.consumeItem?.let { used ->
+                if (p.hasItem(used)) {
+                    p = p.copy(inventory = p.inventory - used)
+                    notes += "(${used.displayName} used up)"
+                }
+            }
+            if (combo.bonusTiles > 0) p = p.copy(tileIndex = computeTargetTile(p.tileIndex, combo.bonusTiles, state.exactRollRequired, state.goalTile))
+            if (combo.bonusGold != 0) p = p.copy(gold = (p.gold + combo.bonusGold).coerceAtLeast(0))
             if (combo.bonusHearts > 0) p = p.copy(hearts = (p.hearts + combo.bonusHearts).coerceAtMost(p.maxHearts))
             if (combo.clearPoison) p = p.copy(statuses = p.statuses.filterNot { it.type == StatusType.POISONED })
             combo.addStatus?.let { p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, 2, skipNextTick = true)) }
@@ -1445,8 +1587,8 @@ object GameEngine {
         val current = players[pIdx]
         val wasElimNotice = state.turnPhase == TurnPhase.ELIMINATED_NOTICE
 
-        // Check Temple Victory after card bonuses pushed an alive player to #100
-        if (!wasElimNotice && !current.isEliminated && current.tileIndex >= BoardGenerator.TOTAL_TILES && current.hearts > 0) {
+        // Check Temple Victory after card bonuses pushed an alive player to goal tile
+        if (!wasElimNotice && !current.isEliminated && current.tileIndex >= state.goalTile && current.hearts > 0) {
             val site = ExpeditionSites.byId(state.siteId)
             val bankGold = ((current.gold * 0.6f) + 120 * site.rewardMultiplier).toInt()
             return state.copy(
@@ -1488,12 +1630,16 @@ object GameEngine {
                 preRollActionUsed = false,
                 dashBonus = 0
             )
-            return state.copy(
-                players = players,
-                pendingCard = null,
-                adRerollUsedThisTurn = false,
-                turnPhase = TurnPhase.PRE_ROLL,
-                statusBanner = "${current.name} gets an EXTRA TURN!"
+            return updateLeaderBounty(
+                state.copy(
+                    players = players,
+                    pendingCard = null,
+                    adRerollUsedThisTurn = false,
+                    turnPhase = TurnPhase.PRE_ROLL,
+                    revealedTiles = withMapmakerReveal(state.revealedTiles, players[pIdx], state.goalTile),
+                    turnFlashSeqId = System.nanoTime(),
+                    statusBanner = "${current.name} gets an EXTRA TURN!"
+                )
             )
         }
 
@@ -1564,18 +1710,22 @@ object GameEngine {
             "${players[nextIdx].name}'s turn$poisonNote — Tap ROLL DICE!"
         }
 
-        return state.copy(
-            players = players,
-            obstructions = obs,
-            roundNumber = newRound,
-            activePlayerIndex = nextIdx,
-            weather = weather,
-            weatherRoundsLeft = weatherLeft,
-            pendingCard = null,
-            eliminationMessage = null,
-            adRerollUsedThisTurn = false,
-            turnPhase = TurnPhase.PRE_ROLL,
-            statusBanner = banner
+        return updateLeaderBounty(
+            state.copy(
+                players = players,
+                obstructions = obs,
+                roundNumber = newRound,
+                activePlayerIndex = nextIdx,
+                weather = weather,
+                weatherRoundsLeft = weatherLeft,
+                pendingCard = null,
+                eliminationMessage = null,
+                adRerollUsedThisTurn = false,
+                turnPhase = TurnPhase.PRE_ROLL,
+                revealedTiles = withMapmakerReveal(state.revealedTiles, players[nextIdx], state.goalTile),
+                turnFlashSeqId = System.nanoTime(),
+                statusBanner = banner
+            )
         )
     }
 
@@ -1603,18 +1753,18 @@ object GameEngine {
 
     fun findSmartTrapTile(state: GameState, actor: PlayerState): Int {
         val rivalAhead = state.players
-            .filter { it.id != actor.id && !it.isEliminated && it.tileIndex < BoardGenerator.TOTAL_TILES - 2 }
+            .filter { it.id != actor.id && !it.isEliminated && it.tileIndex < state.goalTile - 2 }
             .maxByOrNull { it.tileIndex }
         val base = (if (rivalAhead != null) rivalAhead.tileIndex + 3 else actor.tileIndex + 5)
-            .coerceIn(2, BoardGenerator.TOTAL_TILES - 2)
+            .coerceIn(2, state.goalTile - 2)
         val occupied = state.traps.map { it.tileIndex }.toSet() + state.obstructions.map { it.tileIndex }.toSet()
         if (base !in occupied) return base
         // Pick the closest clear tile near the leader instead of overwriting an existing trap
         for (offset in 1..10) {
             val forward = base + offset
-            if (forward in 2..(BoardGenerator.TOTAL_TILES - 2) && forward !in occupied) return forward
+            if (forward in 2..(state.goalTile - 2) && forward !in occupied) return forward
             val back = base - offset
-            if (back in 2..(BoardGenerator.TOTAL_TILES - 2) && back !in occupied) return back
+            if (back in 2..(state.goalTile - 2) && back !in occupied) return back
         }
         return base
     }
@@ -1639,7 +1789,7 @@ object GameEngine {
             Random.nextFloat() < 0.6f ->
                 Triple(TacticalActionType.SET_TRAP, null, findSmartTrapTile(state, bot))
             canObstruct ->
-                Triple(TacticalActionType.OBSTRUCT, leader.id, (leader.tileIndex + 2).coerceIn(1, BoardGenerator.TOTAL_TILES - 2))
+                Triple(TacticalActionType.OBSTRUCT, leader.id, (leader.tileIndex + 2).coerceIn(1, state.goalTile - 2))
             else -> null
         }
     }

@@ -76,9 +76,11 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.domain.model.ExpeditionSite
+import com.example.domain.model.ExplorerType
 import com.example.domain.model.FloatingPopup
 import com.example.domain.model.GameState
 import com.example.domain.model.GlobalWeather
+import com.example.domain.model.HopTrailStyle
 import com.example.domain.model.StatusType
 import com.example.domain.model.TileType
 import com.example.engine.BoardGenerator
@@ -117,6 +119,7 @@ fun VerticalTrailBoard(
     pawnTileOverrides: Map<Int, Int> = emptyMap(),
     trailTiles: List<Int> = emptyList(),
     targetBeaconTile: Int? = null,
+    hopTrailStyle: HopTrailStyle = HopTrailStyle.CLASSIC,
     onTileClick: ((Int) -> Unit)? = null
 ) {
     val tiles = gameState.boardTiles
@@ -226,12 +229,16 @@ fun VerticalTrailBoard(
         }
     }
 
+    val boardWorldHeight = remember(gameState.goalTile) {
+        BoardGenerator.worldHeightForGoal(gameState.goalTile)
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(0.dp))
             .background(site.bgBottom)
-            .pointerInput(tiles.size) {
+            .pointerInput(tiles.size, boardWorldHeight) {
                 detectTransformGestures { _, pan, zoom, _ ->
                     if (abs(pan.y) > 1.5f || abs(zoom - 1f) > 0.01f) {
                         isManualPanning = true
@@ -239,7 +246,7 @@ fun VerticalTrailBoard(
                         userZoom = newZoom
                         val worldPxPerNormY = (size.height.toFloat() * newZoom).coerceAtLeast(1f)
                         manualOffsetYNorm = (manualOffsetYNorm - pan.y / worldPxPerNormY)
-                            .coerceIn(0.45f, BoardGenerator.WORLD_HEIGHT - 0.45f)
+                            .coerceIn(0.45f, boardWorldHeight - 0.45f)
                     }
                 }
             }
@@ -247,7 +254,7 @@ fun VerticalTrailBoard(
         val viewportW = constraints.maxWidth.toFloat()
         val viewportH = constraints.maxHeight.toFloat()
         val worldW = viewportW
-        val worldH = viewportH * BoardGenerator.WORLD_HEIGHT
+        val worldH = viewportH * boardWorldHeight
         val tileSizePx = (viewportW * 0.172f).coerceIn(with(density) { 54.dp.toPx() }, with(density) { 74.dp.toPx() })
         val tileSizeDp = with(density) { tileSizePx.toDp() }
         val pawnW = tileSizePx * 0.80f
@@ -257,7 +264,7 @@ fun VerticalTrailBoard(
 
         // Keep active tile slightly below center so upcoming road ahead is richly visible
         val desiredScreenY = viewportH * 0.60f
-        val clampedCamY = cameraNormY.coerceIn(0.48f, BoardGenerator.WORLD_HEIGHT - 0.40f)
+        val clampedCamY = cameraNormY.coerceIn(0.48f, boardWorldHeight - 0.40f)
         val worldTranslateY = (desiredScreenY - clampedCamY * viewportH * animatedZoom)
             .coerceIn(viewportH - worldH * animatedZoom, 0f)
 
@@ -279,8 +286,8 @@ fun VerticalTrailBoard(
         }
         val trailSet = remember(trailTiles) { trailTiles.toSet() }
 
-        // 12 unique upright painted jungle segments covering 100% of Tiles #0..#100 (all 101 nodes)
-        val sliceCount = 12
+        // 6 slices for 50-tile Sprint, 12 slices for 100-tile Full Expedition
+        val sliceCount = if (gameState.goalTile <= BoardGenerator.SPRINT_TILES) 6 else 12
         val sliceH = worldH / sliceCount
         val overlapPx = (sliceH * 0.16f).coerceAtLeast(with(density) { 80.dp.toPx() })
         val topBleedPx = with(density) { 40.dp.toPx() }
@@ -349,6 +356,21 @@ fun VerticalTrailBoard(
                 }
             }
 
+            // 1b. Lightweight Procedural Biome Landmarks & Atmosphere (Volcano fissures/embers, Ruins ripples/arches, Swamp spore fog)
+            if (site.id != "emerald_canopy") {
+                BiomeWorldOverlay(
+                    siteId = site.id,
+                    pulse = pulse,
+                    phase = weatherPhase,
+                    visibleMinY = visibleMinY,
+                    visibleMaxY = visibleMaxY,
+                    worldW = worldW,
+                    sliceH = sliceH,
+                    sliceCount = sliceCount,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
             // 2. Subtle Winding Dirt Path & Glowing Golden Stepping Pebbles connecting Tiles #0..#100
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val path = Path()
@@ -411,13 +433,20 @@ fun VerticalTrailBoard(
                 }
             }
 
-            // 3. Scenic Zone Divider Markers (placed neatly toward the open side margin so they don't cover tiles)
-            val zoneLabels = listOf(
-                0 to "BASE CAMP • OUTER CANOPY",
-                26 to "ZONE II • RIVER GORGE & FALLS",
-                51 to "ZONE III • ANCIENT MOSSY RUINS",
-                76 to "ZONE IV • INNER TEMPLE ASCENT"
-            )
+            // 3. Scenic Zone Divider Markers (Sprint vs Full)
+            val zoneLabels = if (gameState.goalTile <= BoardGenerator.SPRINT_TILES) {
+                listOf(
+                    0 to "BASE CAMP • SPRINT 50",
+                    26 to "INNER TEMPLE ASCENT"
+                )
+            } else {
+                listOf(
+                    0 to "BASE CAMP • OUTER CANOPY",
+                    26 to "ZONE II • RIVER GORGE & FALLS",
+                    51 to "ZONE III • ANCIENT MOSSY RUINS",
+                    76 to "ZONE IV • INNER TEMPLE ASCENT"
+                )
+            }
             zoneLabels.forEach { (startTileIdx, label) ->
                 val anchor = tiles.getOrNull(startTileIdx) ?: return@forEach
                 val py = if (startTileIdx == 0) {
@@ -455,6 +484,92 @@ fun VerticalTrailBoard(
                 }
             }
 
+            // 3b. Milestone Landmark Gates (#25 Rope Bridge, #50 Mossy Arch, #75 Obsidian Guardian)
+            gameState.matchLength.gateTiles.forEach { gateTile ->
+                val anchor = tiles.getOrNull(gateTile) ?: return@forEach
+                val gx = anchor.normX * worldW
+                val gy = anchor.normY * viewportH - tileSizePx * 0.62f
+                if (gy in visibleMinY..visibleMaxY) {
+                    val isClaimed = gateTile in gameState.claimedGates
+                    val gateRes = when (gateTile) {
+                        25 -> R.drawable.img_gate_bridge
+                        50 -> R.drawable.img_gate_arch
+                        else -> R.drawable.img_gate_obsidian
+                    }
+                    val gateW = tileSizePx * 1.48f
+                    val gateH = tileSizePx * 1.08f
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (gx - gateW / 2f).roundToInt(),
+                                    (gy - gateH * 0.42f).roundToInt()
+                                )
+                            }
+                            .size(width = with(density) { gateW.toDp() }, height = with(density) { gateH.toDp() })
+                            .alpha(if (isClaimed) 0.72f else 1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!isClaimed) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val s = 1.04f + pulse * 0.08f
+                                        scaleX = s; scaleY = s
+                                    }
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.radialGradient(
+                                            listOf(BrightGold.copy(alpha = 0.36f), Color.Transparent)
+                                        )
+                                    )
+                            )
+                        }
+                        if (isPreview) {
+                            Image(
+                                painter = painterResource(gateRes),
+                                contentDescription = "Milestone Gate $gateTile",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            AsyncImage(
+                                model = gateRes,
+                                contentDescription = "Milestone Gate $gateTile",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .offset(y = (-6).dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MahoganyDark.copy(alpha = 0.90f))
+                                .border(1.dp, if (isClaimed) EmeraldGlow else BrightGold, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = if (isClaimed) "CAMP #$gateTile ✓" else "CAMP #$gateTile +60G",
+                                fontSize = 7.5.sp,
+                                color = if (isClaimed) EmeraldGlow else BrightGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            val mapmakerSonarSet = remember(activePlayer?.id, activePlayer?.explorer, activePlayer?.tileIndex, activePlayer?.isEliminated, gameState.goalTile) {
+                if (activePlayer != null && activePlayer.explorer == ExplorerType.MAPMAKER && !activePlayer.isEliminated) {
+                    (1..3).map { activePlayer.tileIndex + it }.filter { it in 1..gameState.goalTile }.toSet()
+                } else {
+                    emptySet()
+                }
+            }
+
             // 4. Visible Large Carved Mystery Stone Slabs (Hidden until landed on!) + Flip Reveal + Beacons
             tiles.forEach { tile ->
                 val cx = tile.normX * worldW
@@ -464,6 +579,7 @@ fun VerticalTrailBoard(
                 val isTemple = tile.type == TileType.TEMPLE
                 val isStart = tile.type == TileType.START
                 val isCamp = tile.type == TileType.CAMP
+                val isMapmakerSonar = tile.index in mapmakerSonarSet
                 val isRevealed = isStart || isTemple || isCamp || gameState.isTileRevealed(tile.index)
                 val drawSizePx = when {
                     isTemple -> tileSizePx * 1.38f
@@ -515,6 +631,22 @@ fun VerticalTrailBoard(
                             .fillMaxSize()
                             .offset(y = 5.dp)
                     ) {
+                        if (isMapmakerSonar) {
+                            val sonarColor = Color(0xFF4BE3C1)
+                            val outerR = size.minDimension * (0.50f + pulse * 0.14f)
+                            drawCircle(
+                                color = sonarColor.copy(alpha = (0.55f - pulse * 0.35f).coerceAtLeast(0.12f)),
+                                radius = outerR,
+                                center = Offset(center.x, center.y - 5.dp.toPx()),
+                                style = Stroke(width = 2.2.dp.toPx())
+                            )
+                            drawCircle(
+                                color = sonarColor.copy(alpha = 0.24f),
+                                radius = size.minDimension * 0.44f,
+                                center = Offset(center.x, center.y - 5.dp.toPx()),
+                                style = Stroke(width = 1.2.dp.toPx())
+                            )
+                        }
                         drawOval(
                             color = Color.Black.copy(alpha = 0.48f),
                             topLeft = Offset(size.width * 0.04f, size.height * 0.16f),
@@ -580,7 +712,7 @@ fun VerticalTrailBoard(
 
                     val labelText = when {
                         isStart -> "GO"
-                        isTemple -> "100"
+                        isTemple -> "${gameState.goalTile}"
                         else -> "${tile.index}"
                     }
                     val badgeBorder = if (showRevealedFace && !isStart && !isTemple) revealGlowColor else BrightGold.copy(alpha = 0.76f)
@@ -748,7 +880,7 @@ fun VerticalTrailBoard(
                         }
                     }
 
-                    // Layer 4: Floating Color-Coded ▼ P1–P6 Chevron Pointer above EVERY figurine
+                    // Layer 4: Floating Color-Coded ▼ P1–P6 Chevron Pointer + Bounty Crown if leader!
                     if (!player.isEliminated) {
                         val pointerBob = if (isActive) pulse * 7f else pulse * 2.5f
                         val labelTag = "P${player.id + 1}"
@@ -766,6 +898,49 @@ fun VerticalTrailBoard(
                                 )
                             }
                         )
+                        if (gameState.bountyPlayerId == player.id) {
+                            val crownW = with(density) { 42.dp.toPx() }
+                            val crownTopY = pointerTopY - with(density) { 30.dp.toPx() } - pulse * 4f
+                            androidx.compose.foundation.layout.Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.offset {
+                                    IntOffset(
+                                        (pawnX - crownW / 2f).roundToInt(),
+                                        crownTopY.roundToInt()
+                                    )
+                                }
+                            ) {
+                                if (isPreview) {
+                                    Image(
+                                        painter = painterResource(R.drawable.img_bounty_crown),
+                                        contentDescription = "Leader Bounty",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                } else {
+                                    AsyncImage(
+                                        model = R.drawable.img_bounty_crown,
+                                        contentDescription = "Leader Bounty",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xE67E1118))
+                                        .border(0.8.dp, BrightGold, RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 4.dp, vertical = 0.5.dp)
+                                ) {
+                                    Text(
+                                        text = "+75G",
+                                        fontSize = 6.5.sp,
+                                        color = BrightGold,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -798,6 +973,63 @@ fun VerticalTrailBoard(
                     val stretch = arcFactor * 0.08f
                     val dir = sign(x1 - x0)
                     val tiltDeg = if (pawnHopAnim.isTeleport) (hopT - 0.5f) * 20f else dir * (0.5f - hopT) * 18f
+
+                    // Equipped Hop Trail VFX wake behind moving pawn
+                    if (hopTrailStyle != HopTrailStyle.CLASSIC) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            for (i in 1..6) {
+                                val backT = (hopT - i * 0.11f).coerceIn(0f, 1f)
+                                if (backT <= 0.01f || backT >= hopT) continue
+                                val tx = x0 + (x1 - x0) * backT
+                                val gy = y0 + (y1 - y0) * backT
+                                val arc = sin(backT * PI.toFloat()) * arcHeight
+                                val fade = (1f - i / 7f) * 0.88f
+                                when (hopTrailStyle) {
+                                    HopTrailStyle.FIREFLY_GLOW -> {
+                                        val jx = sin((backT * 18f + i).toDouble()).toFloat() * 14f
+                                        drawCircle(
+                                            color = Color(0xFFFFEE58).copy(alpha = fade * 0.42f),
+                                            radius = 16f * (1f - i * 0.1f),
+                                            center = Offset(tx + jx, gy - arc - 14f)
+                                        )
+                                        drawCircle(
+                                            color = Color(0xFFFFFDE7).copy(alpha = fade),
+                                            radius = 5.5f,
+                                            center = Offset(tx + jx, gy - arc - 14f)
+                                        )
+                                    }
+                                    HopTrailStyle.JADE_SPARKS -> {
+                                        val jx = cos((backT * 16f + i * 2).toDouble()).toFloat() * 16f
+                                        val cx = tx + jx
+                                        val cy = gy - arc - 12f
+                                        val r = 9f * (1f - i * 0.08f)
+                                        val shard = Path().apply {
+                                            moveTo(cx, cy - r * 1.4f)
+                                            lineTo(cx + r * 0.7f, cy)
+                                            lineTo(cx, cy + r * 1.4f)
+                                            lineTo(cx - r * 0.7f, cy)
+                                            close()
+                                        }
+                                        drawPath(shard, color = EmeraldGlow.copy(alpha = fade * 0.85f))
+                                    }
+                                    HopTrailStyle.EMBER_FOOTPRINTS -> {
+                                        val side = if (i % 2 == 0) -7f else 7f
+                                        drawOval(
+                                            color = Color(0xFFFF5722).copy(alpha = fade * 0.65f),
+                                            topLeft = Offset(tx + side - 9f, gy - 8f),
+                                            size = Size(18f, 10f)
+                                        )
+                                        drawOval(
+                                            color = Color(0xFFFFD54F).copy(alpha = fade * 0.85f),
+                                            topLeft = Offset(tx + side - 5f, gy - 6f),
+                                            size = Size(10f, 6f)
+                                        )
+                                    }
+                                    HopTrailStyle.CLASSIC -> Unit
+                                }
+                            }
+                        }
+                    }
 
                     // Expanding dust/gold puff ring as pawn lands (t > 0.72)
                     if (hopT > 0.72f) {
@@ -911,12 +1143,13 @@ fun VerticalTrailBoard(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 9. Compact Vertical Race Progress Minimap Rail (shows all alive/eliminated positions from #0 to #100)
+        // 9. Compact Vertical Race Progress Minimap Rail (dynamic goalTile #50 or #100)
         RaceProgressRail(
             players = gameState.players,
             activePlayerId = activePlayer?.id,
             pawnTileOverrides = pawnTileOverrides,
             accentColor = roadGlowColor,
+            goalTile = gameState.goalTile,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 6.dp, top = 74.dp, bottom = 58.dp)
@@ -969,6 +1202,7 @@ private fun RaceProgressRail(
     activePlayerId: Int?,
     pawnTileOverrides: Map<Int, Int>,
     accentColor: Color,
+    goalTile: Int = BoardGenerator.TOTAL_TILES,
     modifier: Modifier = Modifier
 ) {
     if (players.isEmpty()) return
@@ -1020,8 +1254,9 @@ private fun RaceProgressRail(
             // Player markers (non-active first, active drawn last on top with glow ring)
             val ordered = players.sortedBy { if (it.id == activePlayerId) 1 else 0 }
             ordered.forEach { p ->
-                val tileIdx = (pawnTileOverrides[p.id] ?: p.tileIndex).coerceIn(0, BoardGenerator.TOTAL_TILES)
-                val frac = tileIdx.toFloat() / BoardGenerator.TOTAL_TILES.toFloat()
+                val maxT = goalTile.coerceAtLeast(1)
+                val tileIdx = (pawnTileOverrides[p.id] ?: p.tileIndex).coerceIn(0, maxT)
+                val frac = tileIdx.toFloat() / maxT.toFloat()
                 val y = botY - frac * span
                 val isActive = p.id == activePlayerId && !p.isEliminated
                 val dotColor = if (p.isEliminated) Color(0x88D93B3B) else playerIdentityColor(p.id)
@@ -1212,4 +1447,179 @@ fun SpiralBoardCanvas(
         hopBounceFraction = hopBounceFraction,
         modifier = modifier
     )
+}
+
+@Composable
+private fun BiomeWorldOverlay(
+    siteId: String,
+    pulse: Float,
+    phase: Float,
+    visibleMinY: Float,
+    visibleMaxY: Float,
+    worldW: Float,
+    sliceH: Float,
+    sliceCount: Int,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val twoPi = (Math.PI * 2.0).toFloat()
+        for (row in 0 until sliceCount) {
+            val top = row * sliceH
+            val bot = top + sliceH
+            if (bot < visibleMinY || top > visibleMaxY) continue
+
+            when (siteId) {
+                "volcanic_cavern" -> {
+                    val magmaAlpha = 0.34f + pulse * 0.24f
+                    val fromLeft = row % 2 == 0
+                    val yStart = top + sliceH * (0.22f + (row % 3) * 0.14f)
+                    val xEdge = if (fromLeft) 0f else worldW
+                    val dir = if (fromLeft) 1f else -1f
+
+                    // Jagged glowing magma fissure branching from rocky flank
+                    val fissure = Path().apply {
+                        moveTo(xEdge, yStart)
+                        lineTo(xEdge + dir * worldW * 0.11f, yStart + sliceH * 0.06f)
+                        lineTo(xEdge + dir * worldW * 0.19f, yStart + sliceH * 0.03f)
+                        lineTo(xEdge + dir * worldW * 0.27f, yStart + sliceH * 0.11f)
+                    }
+                    drawPath(
+                        path = fissure,
+                        color = Color(0xFFFF5722).copy(alpha = magmaAlpha * 0.55f),
+                        style = Stroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    drawPath(
+                        path = fissure,
+                        color = Color(0xFFFFC107).copy(alpha = magmaAlpha * 0.90f),
+                        style = Stroke(width = 4.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+
+                    // Opposite bank lava pool glow crescent
+                    val poolX = if (fromLeft) worldW * 0.96f else worldW * 0.04f
+                    val poolY = top + sliceH * 0.68f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFFFF9800).copy(alpha = 0.30f + pulse * 0.18f),
+                                Color(0xFFD84315).copy(alpha = 0.16f),
+                                Color.Transparent
+                            ),
+                            center = Offset(poolX, poolY),
+                            radius = worldW * 0.24f
+                        ),
+                        radius = worldW * 0.24f,
+                        center = Offset(poolX, poolY)
+                    )
+
+                    // Rising glowing embers inside the visible slice
+                    for (e in 0 until 4) {
+                        val drift = (phase + row * 0.19f + e * 0.27f) % 1f
+                        val ex = worldW * (0.14f + ((row * 3 + e * 17) % 72) / 100f) +
+                            kotlin.math.sin(drift * twoPi).toFloat() * 14f
+                        val ey = bot - drift * sliceH
+                        drawCircle(
+                            color = Color(0xFFFFAB40).copy(alpha = (1f - drift) * 0.72f),
+                            radius = 3.2f + (e % 2) * 2.1f,
+                            center = Offset(ex, ey)
+                        )
+                    }
+                }
+
+                "sunken_ruins" -> {
+                    val rippleColor = Color(0xFF4DD0E1)
+                    // Expanding concentric water-ripple rings along left/right channels
+                    for (k in 0 until 2) {
+                        val p = (phase * 0.75f + row * 0.23f + k * 0.5f) % 1f
+                        val cx = if ((row + k) % 2 == 0) worldW * 0.18f else worldW * 0.82f
+                        val cy = top + sliceH * (0.30f + k * 0.42f)
+                        val r = 18f + p * worldW * 0.19f
+                        drawCircle(
+                            color = rippleColor.copy(alpha = (1f - p) * 0.44f),
+                            radius = r,
+                            center = Offset(cx, cy),
+                            style = Stroke(width = 3.0f)
+                        )
+                    }
+
+                    // Mossy submerged stone arch silhouette on outer edge
+                    val archLeft = row % 2 == 0
+                    val archX = if (archLeft) -worldW * 0.08f else worldW * 0.82f
+                    val archY = top + sliceH * 0.52f
+                    drawArc(
+                        color = Color(0xFF104952).copy(alpha = 0.52f),
+                        startAngle = 180f,
+                        sweepAngle = 180f,
+                        useCenter = false,
+                        topLeft = Offset(archX, archY),
+                        size = Size(worldW * 0.26f, sliceH * 0.28f),
+                        style = Stroke(width = 22f, cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = Color(0xFF80DEEA).copy(alpha = 0.26f + pulse * 0.12f),
+                        startAngle = 185f,
+                        sweepAngle = 170f,
+                        useCenter = false,
+                        topLeft = Offset(archX, archY),
+                        size = Size(worldW * 0.26f, sliceH * 0.28f),
+                        style = Stroke(width = 3.2f, cap = StrokeCap.Round)
+                    )
+
+                    // Diagonal drifting aqua caustic shimmer band
+                    val bandShift = ((phase * 0.45f + row * 0.15f) % 1f) * worldW * 1.4f - worldW * 0.2f
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color(0xFF84FFFF).copy(alpha = 0.11f),
+                                Color.Transparent
+                            ),
+                            start = Offset(bandShift, top),
+                            end = Offset(bandShift + worldW * 0.24f, bot)
+                        ),
+                        topLeft = Offset(0f, top),
+                        size = Size(worldW, sliceH)
+                    )
+                }
+
+                "mystic_swamp" -> {
+                    // Drifting layered violet spore fog wisps
+                    for (w in 0 until 2) {
+                        val sway = kotlin.math.sin((phase + row * 0.21f + w * 0.45f) * twoPi).toFloat() * worldW * 0.08f
+                        val cx = (if (w == 0) worldW * 0.22f else worldW * 0.78f) + sway
+                        val cy = top + sliceH * (0.28f + w * 0.44f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF9C6ADE).copy(alpha = 0.24f + pulse * 0.10f),
+                                    Color(0xFF4A2575).copy(alpha = 0.12f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(cx, cy),
+                                radius = worldW * 0.34f
+                            ),
+                            radius = worldW * 0.34f,
+                            center = Offset(cx, cy)
+                        )
+                    }
+
+                    // Glowing bioluminescent spore clusters clinging to swamp banks
+                    for (s in 0 until 4) {
+                        val sx = if (s % 2 == 0) worldW * (0.06f + (s * 0.03f)) else worldW * (0.94f - ((s - 1) * 0.03f))
+                        val sy = top + sliceH * (0.16f + s * 0.22f)
+                        val glowAlpha = 0.26f + kotlin.math.abs(kotlin.math.sin((phase + s * 0.31f + row * 0.17f) * twoPi)).toFloat() * 0.44f
+                        drawCircle(
+                            color = Color(0xFFCE93D8).copy(alpha = glowAlpha * 0.55f),
+                            radius = 16f,
+                            center = Offset(sx, sy)
+                        )
+                        drawCircle(
+                            color = Color(0xFFE1BEE7).copy(alpha = glowAlpha),
+                            radius = 5.0f,
+                            center = Offset(sx, sy)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

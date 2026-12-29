@@ -10,11 +10,14 @@ import com.example.data.repository.ProgressRepository
 import com.example.data.repository.UserProgress
 import com.example.domain.model.AppScreen
 import com.example.domain.model.BotDifficulty
+import com.example.domain.model.DiceSkin
 import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.ExplorerType
 import com.example.domain.model.GameSpeed
 import com.example.domain.model.GameState
+import com.example.domain.model.HopTrailStyle
 import com.example.domain.model.LobbySeatConfig
+import com.example.domain.model.MatchLength
 import com.example.domain.model.PlayMode
 import com.example.domain.model.StatusType
 import com.example.domain.model.TacticalActionType
@@ -51,12 +54,15 @@ data class MainUiState(
     val screen: AppScreen = AppScreen.TITLE,
     val selectedSiteId: String = ExpeditionSites.EMERALD_CANOPY.id,
     val trialSiteId: String? = null,
+    val victoryGoldDoubled: Boolean = false,
     val seats: List<LobbySeatConfig> = defaultSeats(),
     val exactRollRequired: Boolean = false,
     val playMode: PlayMode = PlayMode.TABLETOP_FLAT,
+    val matchLength: MatchLength = MatchLength.FULL_100,
     val gameSpeed: GameSpeed = GameSpeed.NORMAL,
     val gameState: GameState = GameState(),
     val isDiceRolling: Boolean = false,
+    val showDiceCalloutPill: Boolean = false,
     val isAnimatingMove: Boolean = false,
     val hoppingPlayerId: Int? = null,
     val hopBounceFraction: Float = 0f,
@@ -65,11 +71,14 @@ data class MainUiState(
     val trailTiles: List<Int> = emptyList(),
     val targetBeaconTile: Int? = null,
     val inspectedPlayerId: Int? = null,
+    val selectedGearTooltip: String? = null,
     val showTacticsSheet: Boolean = false,
     val showSettingsDialog: Boolean = false,
     val showHowToPlayDialog: Boolean = false,
     val showMatchLogDialog: Boolean = false,
     val showMatchHistoryDialog: Boolean = false,
+    val showVaultDialog: Boolean = false,
+    val showDailyChestDialog: Boolean = false,
     val showPauseMenu: Boolean = false,
     val toastMessage: String? = null
 ) {
@@ -344,6 +353,72 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(playMode = mode) }
     }
 
+    fun setMatchLength(length: MatchLength) {
+        audio.playSfx("ui_tap")
+        _uiState.update { it.copy(matchLength = length) }
+    }
+
+    fun setVaultVisible(visible: Boolean) {
+        audio.playSfx("ui_tap")
+        _uiState.update { it.copy(showVaultDialog = visible) }
+    }
+
+    fun setDailyChestVisible(visible: Boolean) {
+        audio.playSfx("ui_tap")
+        _uiState.update { it.copy(showDailyChestDialog = visible) }
+    }
+
+    fun selectGearTooltip(hint: String?) {
+        audio.playSfx("ui_tap")
+        _uiState.update { it.copy(selectedGearTooltip = if (it.selectedGearTooltip == hint) null else hint) }
+    }
+
+    fun buyOrEquipDiceSkin(skin: DiceSkin) {
+        viewModelScope.launch {
+            val (ok, msg) = repository.buyOrEquipDiceSkin(skin)
+            audio.playSfx(if (ok) "unlock_chime" else "heart_lose")
+            if (ok) audio.haptic(strong = true)
+            showToast(msg)
+        }
+    }
+
+    fun buyOrEquipHopTrail(trail: HopTrailStyle) {
+        viewModelScope.launch {
+            val (ok, msg) = repository.buyOrEquipHopTrail(trail)
+            audio.playSfx(if (ok) "unlock_chime" else "heart_lose")
+            if (ok) audio.haptic(strong = true)
+            showToast(msg)
+        }
+    }
+
+    fun currentEpochDay(): Long = System.currentTimeMillis() / 86_400_000L
+
+    fun claimDailyChestFree() {
+        viewModelScope.launch {
+            val claimed = repository.claimDailyChestFree(currentEpochDay(), 75)
+            if (claimed) {
+                audio.playSfx("gold_collect")
+                audio.haptic(strong = true)
+                showToast("Daily Chest claimed! +75G banked.")
+            } else {
+                showToast("Daily Chest already claimed today!")
+            }
+        }
+    }
+
+    fun claimDailyChestAdBonus() {
+        viewModelScope.launch {
+            val claimed = repository.claimDailyChestAdBonus(currentEpochDay(), 50)
+            if (claimed) {
+                audio.playSfx("unlock_chime")
+                audio.haptic(strong = true)
+                showToast("Bonus Gold claimed! +50G banked.")
+            } else {
+                showToast("Daily bonus already claimed today!")
+            }
+        }
+    }
+
     fun updateAudioSettings(music: Boolean? = null, sfx: Boolean? = null, haptics: Boolean? = null) {
         viewModelScope.launch {
             repository.updateSettings(musicEnabled = music, sfxEnabled = sfx, hapticsEnabled = haptics)
@@ -365,7 +440,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val newGame = GameEngine.createNewMatch(
             seats = state.activeSeats,
             siteId = siteId,
-            exactRollRequired = state.exactRollRequired
+            exactRollRequired = state.exactRollRequired,
+            matchLength = state.matchLength
         )
         audio.playSfx("unlock_chime")
         audio.haptic(strong = true)
@@ -376,6 +452,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 gameState = newGame,
                 selectedSiteId = if (isTrialMatch) ExpeditionSites.EMERALD_CANOPY.id else it.selectedSiteId,
                 trialSiteId = if (isTrialMatch) null else it.trialSiteId,
+                victoryGoldDoubled = false,
+                showDiceCalloutPill = false,
+                selectedGearTooltip = null,
                 showPauseMenu = false,
                 showTacticsSheet = false,
                 showMatchHistoryDialog = false,
@@ -598,38 +677,42 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { st ->
                 st.copy(
                     isDiceRolling = false,
+                    showDiceCalloutPill = true,
                     gameState = st.gameState.copy(
                         die1 = outcome.die1,
                         die2 = outcome.die2,
                         lastRollTotal = outcome.totalMove,
                         lastRollNote = outcome.note,
+                        lastRollBreakdown = outcome.breakdown,
                         turnPhase = TurnPhase.MOVING,
                         statusBanner = moveBanner
                     )
                 )
             }
 
-            // Hold so everyone can clearly read the dice result before the piece moves
+            // Hold so everyone sees the exact dice math callout pill before the pawn begins hopping
             delay(scaled(650L))
+            _uiState.update { it.copy(showDiceCalloutPill = false) }
             animatePawnMovement(playerIdx, outcome.totalMove)
         }
     }
 
     private suspend fun animatePawnMovement(playerIdx: Int, delta: Int) {
         val startState = _uiState.value.gameState
+        val goalTile = startState.goalTile
         val player = startState.players.getOrNull(playerIdx) ?: return
         val startTile = player.tileIndex
         val rawTarget = startTile + delta
 
-        // Build hop path honoring exact-roll bounce back at Tile #100
+        // Build hop path honoring exact-roll bounce back at goalTile (#50 or #100)
         val hopPath = mutableListOf<Int>()
         if (delta > 0) {
-            if (rawTarget > BoardGenerator.TOTAL_TILES && startState.exactRollRequired) {
-                for (t in (startTile + 1)..BoardGenerator.TOTAL_TILES) hopPath.add(t)
-                val finalTile = GameEngine.computeTargetTile(startTile, delta, true)
-                for (t in (BoardGenerator.TOTAL_TILES - 1) downTo finalTile) hopPath.add(t)
+            if (rawTarget > goalTile && startState.exactRollRequired) {
+                for (t in (startTile + 1)..goalTile) hopPath.add(t)
+                val finalTile = GameEngine.computeTargetTile(startTile, delta, true, goalTile)
+                for (t in (goalTile - 1) downTo finalTile) hopPath.add(t)
             } else {
-                val end = rawTarget.coerceAtMost(BoardGenerator.TOTAL_TILES)
+                val end = rawTarget.coerceAtMost(goalTile)
                 for (t in (startTile + 1)..end) hopPath.add(t)
             }
         } else if (delta < 0) {
@@ -687,6 +770,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
             // Brief rhythmic beat between hops so each stone step reads clearly
             delay(scaled(55L))
+
+            // Check Zone Milestone Gate first-explorer bonus (#25, #50, #75)
+            val (gateChecked, gateMsg) = GameEngine.checkMilestoneGateCrossing(_uiState.value.gameState, playerIdx, tilePos)
+            if (gateMsg != null) {
+                audio.playSfx("gold_collect")
+                audio.haptic(strong = true)
+                showToast(gateMsg)
+                _uiState.update { it.copy(gameState = gateChecked) }
+                scheduleVfxClear()
+            }
 
             // Check mid-hop traps or obstructions
             val (checkedState, trapMsg) = GameEngine.checkTrapAndObstructionAt(_uiState.value.gameState, playerIdx, tilePos)
@@ -972,6 +1065,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 screen = AppScreen.VICTORY,
+                victoryGoldDoubled = false,
                 pawnHopAnim = null,
                 pawnTileOverrides = emptyMap(),
                 trailTiles = emptyList(),
@@ -980,6 +1074,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 hoppingPlayerId = null
             )
         }
+    }
+
+    fun doubleVictoryGold() {
+        val st = _uiState.value
+        val bonus = st.gameState.matchGoldEarnedForBank
+        if (st.screen != AppScreen.VICTORY || st.victoryGoldDoubled || bonus <= 0) return
+        _uiState.update { it.copy(victoryGoldDoubled = true) }
+        viewModelScope.launch { repository.addBonusGold(bonus) }
+        audio.playSfx("gold_collect")
+        audio.haptic(strong = true)
+        showToast("2× Gold claimed! +$bonus bonus G banked.")
     }
 
     private fun scheduleBotIfNeeded() {

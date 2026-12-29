@@ -14,6 +14,49 @@ enum class PlayMode(val label: String) {
     HANDHELD("Handheld")
 }
 
+enum class MatchLength(
+    val label: String,
+    val goalTile: Int,
+    val approxMinutes: String,
+    val gateTiles: List<Int>,
+    val bountyLeadThreshold: Int
+) {
+    SPRINT_50("Sprint", 50, "~6 min", listOf(25), 8),
+    FULL_100("Full Expedition", 100, "~15 min", listOf(25, 50, 75), 12)
+}
+
+enum class DiceSkin(
+    val id: String,
+    val displayName: String,
+    val costGold: Int,
+    val desc: String
+) {
+    IVORY_BONE("ivory_bone", "Ivory Bone", 0, "Classic carved expedition dice"),
+    GLOWING_JADE("glowing_jade", "Glowing Jade", 250, "Translucent emerald rune stone"),
+    MOLTEN_OBSIDIAN("molten_obsidian", "Molten Obsidian", 450, "Cracked volcanic lava core"),
+    SUN_GOLD("sun_gold", "Sun-Gold Filigree", 700, "Ancient sapphire-studded gold");
+
+    companion object {
+        fun fromId(id: String): DiceSkin = entries.firstOrNull { it.id == id } ?: IVORY_BONE
+    }
+}
+
+enum class HopTrailStyle(
+    val id: String,
+    val displayName: String,
+    val costGold: Int,
+    val desc: String
+) {
+    CLASSIC("classic", "Classic", 0, "Clean stone stepping arc"),
+    FIREFLY_GLOW("firefly_glow", "Firefly Glow", 200, "Golden forest motes trail"),
+    JADE_SPARKS("jade_sparks", "Jade Sparks", 350, "Emerald crystal shard wake"),
+    EMBER_FOOTPRINTS("ember_footprints", "Ember Footprints", 500, "Scorching magma step marks");
+
+    companion object {
+        fun fromId(id: String): HopTrailStyle = entries.firstOrNull { it.id == id } ?: CLASSIC
+    }
+}
+
 enum class TileType {
     START,
     RED,
@@ -29,7 +72,16 @@ enum class ItemType(val displayName: String, val shortDesc: String) {
     TORCH("Torch", "Repels Beast & Ambush hazards"),
     ROPE("Rope", "Escapes Trap & Fall setbacks"),
     AMULET("Amulet", "Reflects Curses to leader"),
-    COMPASS("Compass", "Bonus shortcut guidance")
+    COMPASS("Compass", "Bonus shortcut guidance");
+
+    fun comboHint(): String = when (this) {
+        MACHETE -> "Machete — Negates Vine & Bramble hazards for +2 tiles & +40G."
+        ANTIDOTE -> "Antidote — Blocks Poison damage & restores +1 Heart."
+        TORCH -> "Torch — Repels Beast & Ambush hazards with bonus counter push."
+        ROPE -> "Rope — Escapes Pit, Fall & Trap setbacks safely."
+        AMULET -> "Amulet — Reflects incoming Curses onto the leading rival."
+        COMPASS -> "Compass — Boosts Shortcut & Ruins discovery for extra tiles."
+    }
 }
 
 enum class StatusType(val displayName: String, val isBuff: Boolean) {
@@ -203,7 +255,7 @@ enum class TacticalActionType(
     HELP(
         title = "Help Ally",
         goldCost = 40,
-        summary = "Grant rival Shield +15G Goodwill"
+        summary = "Heal +1 Heart, grant Shield & +15G Goodwill"
     ),
     BACKSTAB(
         title = "Backstab",
@@ -331,6 +383,8 @@ data class TileEvent(
     val effectType: EventEffectType,
     val magnitude: Int = 0,
     val secondaryMagnitude: Int = 0,
+    val goldDelta: Int = 0,
+    val moveDelta: Int = 0,
     val itemReward: ItemType? = null,
     val statusApplied: StatusType? = null,
     val statusTurns: Int = 2,
@@ -353,6 +407,7 @@ data class ComboTriggerResult(
     val bonusHearts: Int = 0,
     val addStatus: StatusType? = null,
     val addItem: ItemType? = null,
+    val consumeItem: ItemType? = null,
     val knockRivalBack: Int = 0,
     val grantExtraTurn: Boolean = false,
     val reflectCurseToLeader: Boolean = false,
@@ -449,18 +504,31 @@ data class GameState(
     val shakeTriggerId: Long = 0L,
     val adRerollUsedThisTurn: Boolean = false,
     val matchGoldEarnedForBank: Int = 0,
-    val revealedTiles: Set<Int> = setOf(0, 100)
+    val revealedTiles: Set<Int> = setOf(0, 100),
+    val goalTile: Int = 100,
+    val matchLength: MatchLength = MatchLength.FULL_100,
+    val claimedGates: Set<Int> = emptySet(),
+    val bountyPlayerId: Int? = null,
+    val lastRollBreakdown: String = "",
+    val turnFlashSeqId: Long = 0L
 ) {
     val activePlayer: PlayerState? get() = players.getOrNull(activePlayerIndex)
     val alivePlayers: List<PlayerState> get() = players.filter { !it.isEliminated }
     val maxTileReached: Int get() = players.filter { !it.isEliminated }.maxOfOrNull { it.tileIndex } ?: (players.maxOfOrNull { it.tileIndex } ?: 0)
-    val isLateGameIntensity: Boolean get() = maxTileReached >= 75
-    fun isTileRevealed(index: Int): Boolean = index == 0 || index == 100 || index in revealedTiles
+    val isLateGameIntensity: Boolean get() = maxTileReached >= (goalTile * 0.75f).toInt()
+    fun isTileRevealed(index: Int): Boolean = index == 0 || index == goalTile || index in revealedTiles
     val currentZoneName: String
-        get() = when {
-            maxTileReached >= 76 -> "Inner Temple Ascent"
-            maxTileReached >= 51 -> "Ancient Mossy Ruins"
-            maxTileReached >= 26 -> "River Gorge & Falls"
-            else -> "Outer Canopy & Camp"
+        get() = if (goalTile <= 50) {
+            when {
+                maxTileReached >= 26 -> "Inner Temple Ascent"
+                else -> "Outer Canopy & Camp"
+            }
+        } else {
+            when {
+                maxTileReached >= 76 -> "Inner Temple Ascent"
+                maxTileReached >= 51 -> "Ancient Mossy Ruins"
+                maxTileReached >= 26 -> "River Gorge & Falls"
+                else -> "Outer Canopy & Camp"
+            }
         }
 }

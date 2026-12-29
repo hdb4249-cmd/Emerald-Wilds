@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -30,7 +31,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -44,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.model.DiceSkin
 import com.example.domain.model.PlayerState
 import com.example.domain.model.StatusType
 import com.example.ui.theme.BrightGold
@@ -84,7 +88,12 @@ fun TabletopPlayerStation(
     onUseAbility: () -> Unit,
     onOpenTactics: () -> Unit,
     onInspectPlayer: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    turnFlashSeqId: Long = 0L,
+    diceSkin: DiceSkin = DiceSkin.IVORY_BONE,
+    showCalloutPill: Boolean = false,
+    rollBreakdown: String = "",
+    hasBounty: Boolean = false
 ) {
     val identityColor = playerIdentityColor(player.id)
     val stationScale by animateFloatAsState(
@@ -109,8 +118,18 @@ fun TabletopPlayerStation(
         label = "glow_pulse"
     )
 
+    // 400ms color-coded turn-start border flash pulse on handoff!
+    val turnFlash = remember { Animatable(0f) }
+    LaunchedEffect(turnFlashSeqId, isActive) {
+        if (isActive && !player.isEliminated && turnFlashSeqId != 0L) {
+            turnFlash.snapTo(1f)
+            turnFlash.animateTo(0f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+        }
+    }
+
     val borderColor = when {
         player.isEliminated -> RubyHazard.copy(alpha = 0.6f)
+        turnFlash.value > 0.1f -> identityColor
         isActive -> EmeraldGlow
         else -> CarvedBronze.copy(alpha = 0.72f)
     }
@@ -120,11 +139,11 @@ fun TabletopPlayerStation(
         modifier = modifier
             .graphicsLayer {
                 rotationZ = if (rotate180) 180f else 0f
-                scaleX = stationScale
-                scaleY = stationScale
+                scaleX = stationScale + turnFlash.value * 0.04f
+                scaleY = stationScale + turnFlash.value * 0.04f
                 alpha = stationAlpha
             }
-            .shadow(if (isActive) 10.dp else 3.dp, shape, ambientColor = if (isActive) EmeraldGlow else Color.Black, spotColor = if (isActive) EmeraldGlow else Color.Black)
+            .shadow(if (isActive) 10.dp else 3.dp, shape, ambientColor = if (turnFlash.value > 0.1f) identityColor else if (isActive) EmeraldGlow else Color.Black, spotColor = if (isActive) EmeraldGlow else Color.Black)
             .clip(shape)
             .background(
                 if (isActive) {
@@ -134,8 +153,8 @@ fun TabletopPlayerStation(
                 }
             )
             .border(
-                width = if (isActive) 2.2.dp else 1.2.dp,
-                color = if (isActive) borderColor.copy(alpha = glowPulse) else borderColor,
+                width = if (turnFlash.value > 0.1f) 3.2.dp else if (isActive) 2.2.dp else 1.2.dp,
+                color = if (isActive) borderColor.copy(alpha = if (turnFlash.value > 0.1f) 1f else glowPulse) else borderColor,
                 shape = shape
             )
             .padding(horizontal = if (compactMode) 5.dp else 7.dp, vertical = 5.dp)
@@ -234,7 +253,40 @@ fun TabletopPlayerStation(
                                 )
                             }
                         }
+                        if (hasBounty && !player.isEliminated) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xE67E1118))
+                                    .border(0.7.dp, BrightGold, RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 3.dp)
+                            ) {
+                                Text("👑+75", fontSize = 6.5.sp, color = BrightGold, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
                     }
+                }
+            }
+
+            // Crisp roll math callout pill (e.g. "4 + 5 = 9 (+2 Swift)") before hopping
+            if (isActive && showCalloutPill && rollBreakdown.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(EmeraldDeep.copy(alpha = 0.94f))
+                        .border(1.2.dp, BrightGold, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = rollBreakdown,
+                        fontSize = 8.5.sp,
+                        color = BrightGold,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -247,6 +299,7 @@ fun TabletopPlayerStation(
                 onRollClick = onRollDice,
                 dieSize = if (compactMode) 22.dp else 28.dp,
                 lastRollTotal = if (isActive) lastRollTotal else 0,
+                skin = diceSkin,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(if (compactMode) 36.dp else 44.dp)

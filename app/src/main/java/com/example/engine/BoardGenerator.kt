@@ -8,17 +8,28 @@ import kotlin.random.Random
 
 object BoardGenerator {
     const val TOTAL_TILES = 100
+    const val SPRINT_TILES = 50
     const val WORLD_HEIGHT = 12.2f
+    const val SPRINT_WORLD_HEIGHT = 6.6f
+
+    fun worldHeightForGoal(goalTile: Int): Float =
+        if (goalTile <= SPRINT_TILES) SPRINT_WORLD_HEIGHT else WORLD_HEIGHT
 
     /**
-     * Generates a 101-node vertical scrolling S-curve expedition trail:
+     * Generates a vertical scrolling S-curve expedition trail (101 nodes for Full 100 or 51 nodes for Sprint 50):
      * - Tile #0: Base Camp (bottom center)
-     * - Tiles #1..#99: 33 Red, 33 Green, 33 Blue — each bound deterministically to a UNIQUE named card!
-     * - Tile #100: Heart of the Emerald Temple (summit center)
+     * - Middle tiles: balanced Red, Green, Blue — bound deterministically to unique named cards!
+     * - Final tile (#50 or #100): Heart of the Emerald Temple (summit center)
      * Guarantees no 3 consecutive Red tiles AND constant arc-length spacing with zero overlap!
      */
-    fun generateBoard(site: ExpeditionSite, seed: Long = System.currentTimeMillis()): List<BoardTile> {
+    fun generateBoard(
+        site: ExpeditionSite,
+        seed: Long = System.currentTimeMillis(),
+        goalTile: Int = TOTAL_TILES
+    ): List<BoardTile> {
         val random = Random(seed)
+        val clampedGoal = goalTile.coerceIn(20, TOTAL_TILES)
+        val middleCount = clampedGoal - 1
 
         val redIds = TileEventRegistry.RED_EVENTS.shuffled(random).map { it.id }.toMutableList()
         val greenIds = TileEventRegistry.GREEN_EVENTS.shuffled(random).map { it.id }.toMutableList()
@@ -34,10 +45,11 @@ object BoardGenerator {
             }
         }
 
-        // Exact 33 Red + 33 Green + 33 Blue = 99 unique tiles
-        val typePool = MutableList(33) { TileType.RED } +
-            MutableList(33) { TileType.GREEN } +
-            MutableList(33) { TileType.BLUE }
+        val perColor = middleCount / 3
+        val remainder = middleCount % 3
+        val typePool = MutableList(perColor) { TileType.RED } +
+            MutableList(perColor + if (remainder >= 2) 1 else 0) { TileType.GREEN } +
+            MutableList(perColor + if (remainder >= 1) 1 else 0) { TileType.BLUE }
         val arranged = arrangeWithoutTripleRed(typePool.toMutableList(), random)
 
         // Make sure the very first tile isn't a harsh Red hazard
@@ -48,16 +60,21 @@ object BoardGenerator {
             arranged[swap] = tmp
         }
 
-        val coords = computeVerticalSCurveCoordinates(TOTAL_TILES + 1)
+        val worldH = worldHeightForGoal(clampedGoal)
+        val cycles = if (clampedGoal <= SPRINT_TILES) 1.75f else 3.5f
+        val coords = computeVerticalSCurveCoordinates(clampedGoal + 1, worldH, cycles)
 
         var rCursor = 0
         var gCursor = 0
         var bCursor = 0
 
-        return (0..TOTAL_TILES).map { index ->
-            val type = when (index) {
-                0 -> TileType.START
-                TOTAL_TILES -> TileType.TEMPLE
+        val campGates = setOf(25, 50, 75).filter { it < clampedGoal }.toSet()
+
+        return (0..clampedGoal).map { index ->
+            val type = when {
+                index == 0 -> TileType.START
+                index == clampedGoal -> TileType.TEMPLE
+                index in campGates -> TileType.CAMP
                 else -> arranged[index - 1]
             }
             val eventId = when (type) {
@@ -65,14 +82,18 @@ object BoardGenerator {
                 TileType.GREEN -> greenIds[gCursor++ % greenIds.size]
                 TileType.BLUE -> blueIds[bCursor++ % blueIds.size]
                 TileType.START -> "START_0"
-                TileType.TEMPLE -> "TEMPLE_100"
+                TileType.TEMPLE -> "TEMPLE_$clampedGoal"
                 TileType.CAMP -> "CAMP_$index"
             }
-            val zoneIndex = when {
-                index >= 76 -> 3
-                index >= 51 -> 2
-                index >= 26 -> 1
-                else -> 0
+            val zoneIndex = if (clampedGoal <= SPRINT_TILES) {
+                if (index >= 26) 3 else 0
+            } else {
+                when {
+                    index >= 76 -> 3
+                    index >= 51 -> 2
+                    index >= 26 -> 1
+                    else -> 0
+                }
             }
             val (x, y) = coords[index]
             BoardTile(
@@ -104,17 +125,18 @@ object BoardGenerator {
     }
 
     /**
-     * Produces a tall, generously spaced 101-node vertical S-curve resampled by CONSTANT ARC LENGTH
-     * across WORLD_HEIGHT = 8.8f with 3.5 graceful switchback cycles.
-     * Measuring distance with a portrait board viewport aspect ratio (~1 : 1.55) ensures every pair
-     * of neighboring tiles maintains >= 1.25 × tileSizePx spacing with ZERO overlap at any turn.
+     * Produces a tall, generously spaced vertical S-curve resampled by CONSTANT ARC LENGTH
+     * across [worldHeight] with [cycles] graceful switchback cycles.
      */
-    private fun computeVerticalSCurveCoordinates(count: Int): List<Pair<Float, Float>> {
-        val startY = WORLD_HEIGHT - 0.24f
+    private fun computeVerticalSCurveCoordinates(
+        count: Int,
+        worldHeight: Float,
+        cycles: Float
+    ): List<Pair<Float, Float>> {
+        val startY = worldHeight - 0.24f
         val endY = 0.24f
-        val cycles = 3.5f
-        val denseSamples = 4000
-        val aspectScaleY = 1.20f // conservative Tabletop viewport height / width ratio
+        val denseSamples = if (count <= 55) 2200 else 4000
+        val aspectScaleY = 1.20f
 
         val rawX = FloatArray(denseSamples + 1)
         val rawY = FloatArray(denseSamples + 1)
@@ -158,7 +180,7 @@ object BoardGenerator {
                 points.add(x to y)
             }
         }
-        // Pin Base Camp (#0) & Heart of the Temple (#100) dead center
+        // Pin Base Camp (#0) & Heart of the Temple (#goal) dead center
         points[0] = 0.50f to startY
         points[count - 1] = 0.50f to endY
         return points

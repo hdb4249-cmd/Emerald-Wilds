@@ -48,7 +48,9 @@ import com.example.domain.model.PlayMode
 import com.example.domain.model.TurnPhase
 import com.example.engine.GameEngine
 import com.example.ui.GameViewModel
+import com.example.domain.model.ExplorerType
 import com.example.ui.components.CarvedWoodPanel
+import com.example.ui.components.DailyChestDialog
 import com.example.ui.components.EliminationModal
 import com.example.ui.components.EventCardModal
 import com.example.ui.components.HowToPlayDialog
@@ -58,6 +60,7 @@ import com.example.ui.components.MatchLogDialog
 import com.example.ui.components.PlayerInspectDialog
 import com.example.ui.components.SettingsDialog
 import com.example.ui.components.TacticsActionDialog
+import com.example.ui.components.VaultDialog
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.MainBoardScreen
 import com.example.ui.screens.TitleScreen
@@ -113,6 +116,20 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             activity = this@MainActivity,
                             onComplete = onDone
                         )
+                    },
+                    onWatchAdDoubleGold = {
+                        AdMobManager.showRewardedAd(
+                            activity = this@MainActivity,
+                            onRewarded = { viewModel.doubleVictoryGold() },
+                            onUnavailable = { msg -> viewModel.showExternalToast(msg) }
+                        )
+                    },
+                    onWatchAdDailyBonus = {
+                        AdMobManager.showRewardedAd(
+                            activity = this@MainActivity,
+                            onRewarded = { viewModel.claimDailyChestAdBonus() },
+                            onUnavailable = { msg -> viewModel.showExternalToast(msg) }
+                        )
                     }
                 )
             }
@@ -144,6 +161,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             lastShakeTime = now
             val ui = viewModel.uiState.value
             if (ui.screen == AppScreen.GAME &&
+                ui.playMode != PlayMode.TABLETOP_FLAT &&
                 ui.gameState.turnPhase == TurnPhase.PRE_ROLL &&
                 !ui.isDiceRolling &&
                 !ui.isAnimatingMove &&
@@ -164,15 +182,25 @@ fun EmeraldWildsApp(
     onWatchAdReroll: () -> Unit = {},
     onWatchAdSiteTrial: (String) -> Unit = {},
     onWatchAdRevive: () -> Unit = {},
+    onWatchAdDoubleGold: () -> Unit = {},
+    onWatchAdDailyBonus: () -> Unit = {},
     onShowInterstitial: (() -> Unit) -> Unit = { it() }
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val progress by viewModel.userProgress.collectAsStateWithLifecycle()
     val recentMatches by viewModel.recentMatches.collectAsStateWithLifecycle()
+    val todayEpoch = viewModel.currentEpochDay()
 
     // Proper Back navigation across custom screen states
-    BackHandler(enabled = uiState.screen != AppScreen.TITLE || uiState.showMatchHistoryDialog) {
+    BackHandler(
+        enabled = uiState.screen != AppScreen.TITLE ||
+            uiState.showMatchHistoryDialog ||
+            uiState.showVaultDialog ||
+            uiState.showDailyChestDialog
+    ) {
         when {
+            uiState.showVaultDialog -> viewModel.setVaultVisible(false)
+            uiState.showDailyChestDialog -> viewModel.setDailyChestVisible(false)
             uiState.inspectedPlayerId != null -> viewModel.inspectPlayer(null)
             uiState.showMatchHistoryDialog -> viewModel.setMatchHistoryVisible(false)
             uiState.showTacticsSheet -> viewModel.setTacticsSheetVisible(false)
@@ -195,8 +223,11 @@ fun EmeraldWildsApp(
             when (screen) {
                 AppScreen.TITLE -> TitleScreen(
                     progress = progress,
+                    canClaimDailyFree = progress.canClaimDailyFree(todayEpoch),
                     onPlayClick = { viewModel.navigateTo(AppScreen.LOBBY) },
+                    onVaultClick = { viewModel.setVaultVisible(true) },
                     onSitesClick = { viewModel.navigateTo(AppScreen.LOBBY) },
+                    onDailyChestClick = { viewModel.setDailyChestVisible(true) },
                     onHowToPlayClick = { viewModel.setHowToPlayVisible(true) },
                     onSettingsClick = { viewModel.setSettingsVisible(true) },
                     onHistoryClick = { viewModel.setMatchHistoryVisible(true) }
@@ -216,6 +247,7 @@ fun EmeraldWildsApp(
                     onWatchAdSiteTrial = onWatchAdSiteTrial,
                     onToggleExactRoll = viewModel::toggleExactRoll,
                     onSelectPlayMode = viewModel::setPlayMode,
+                    onSelectMatchLength = viewModel::setMatchLength,
                     onStartExpedition = viewModel::startNewExpedition
                 )
 
@@ -228,12 +260,17 @@ fun EmeraldWildsApp(
                     onOpenLog = { viewModel.setMatchLogVisible(true) },
                     onCycleSpeed = viewModel::cycleGameSpeed,
                     onInspectPlayer = viewModel::inspectPlayer,
-                    onPeekTile = viewModel::peekTile
+                    onPeekTile = viewModel::peekTile,
+                    equippedDiceSkin = progress.equippedDiceSkin,
+                    equippedHopTrail = progress.equippedHopTrail,
+                    onSelectGearTooltip = viewModel::selectGearTooltip
                 )
 
                 AppScreen.VICTORY -> VictoryScreen(
                     gameState = uiState.gameState,
                     progress = progress,
+                    victoryGoldDoubled = uiState.victoryGoldDoubled,
+                    onWatchAdDoubleGold = onWatchAdDoubleGold,
                     onPlayAgain = { onShowInterstitial { viewModel.startNewExpedition() } },
                     onBackToLobby = { onShowInterstitial { viewModel.navigateTo(AppScreen.LOBBY) } }
                 )
@@ -260,6 +297,7 @@ fun EmeraldWildsApp(
                     isBotTurn = actor?.isBot == true,
                     adRerollUsed = gs.adRerollUsedThisTurn,
                     rotate180 = rotateForTop,
+                    isRelicHunter = actor?.explorer == ExplorerType.RELIC_HUNTER,
                     onSelectChoice = { choiceId -> viewModel.selectEventChoice(choiceId) },
                     onWatchAdReroll = onWatchAdReroll,
                     onContinue = { viewModel.continueFromCard() }
@@ -288,8 +326,11 @@ fun EmeraldWildsApp(
 
             uiState.inspectedPlayerId?.let { pid ->
                 gs.players.firstOrNull { it.id == pid }?.let { target ->
+                    val rotateForInspected = uiState.playMode == PlayMode.TABLETOP_FLAT &&
+                        topPlayers.any { it.id == target.id }
                     PlayerInspectDialog(
                         player = target,
+                        rotate180 = rotateForInspected,
                         onDismiss = { viewModel.inspectPlayer(null) }
                     )
                 }
@@ -341,6 +382,26 @@ fun EmeraldWildsApp(
             MatchHistoryDialog(
                 matches = recentMatches,
                 onDismiss = { viewModel.setMatchHistoryVisible(false) }
+            )
+        }
+
+        if (uiState.showVaultDialog) {
+            VaultDialog(
+                progress = progress,
+                onBuyOrEquipDice = viewModel::buyOrEquipDiceSkin,
+                onBuyOrEquipTrail = viewModel::buyOrEquipHopTrail,
+                onDismiss = { viewModel.setVaultVisible(false) }
+            )
+        }
+
+        if (uiState.showDailyChestDialog) {
+            DailyChestDialog(
+                canClaimFree = progress.canClaimDailyFree(todayEpoch),
+                canClaimAdBonus = progress.canClaimDailyAdBonus(todayEpoch),
+                bankedGold = progress.bankedGold,
+                onClaimFree = viewModel::claimDailyChestFree,
+                onWatchAdBonus = onWatchAdDailyBonus,
+                onDismiss = { viewModel.setDailyChestVisible(false) }
             )
         }
 

@@ -15,6 +15,7 @@ import android.os.VibratorManager
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.example.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,18 +76,45 @@ class SynthesizedAudioEngine(context: Context) {
     }
 
     private fun preloadRawSfxHooks() {
-        val keys = listOf(
-            "ui_tap", "dice_shake", "dice_land", "pawn_hop", "card_flip",
-            "gold_collect", "tile_green", "tile_red", "tile_blue", "combo_trigger",
-            "heart_lose", "heart_heal", "shield_block", "help_chime", "backstab_slash",
-            "trap_snap", "obstruct_thud", "ability_cast", "unlock_chime", "victory_fanfare",
-            "beast_roar", "weather_thunder", "portal_warp", "turn_change"
+        RAW_SFX_MAP.forEach { (key, resId) ->
+            runCatching { rawSfxMap[key] = soundPool.load(appContext, resId, 1) }
+        }
+    }
+
+    companion object {
+        val RAW_SFX_MAP: Map<String, Int> = mapOf(
+            "ui_tap" to R.raw.sfx_ui_tap,
+            "dice_shake" to R.raw.sfx_dice_shake,
+            "dice_land" to R.raw.sfx_dice_land,
+            "pawn_hop" to R.raw.sfx_pawn_hop,
+            "card_flip" to R.raw.sfx_card_flip,
+            "gold_collect" to R.raw.sfx_gold_collect,
+            "tile_green" to R.raw.sfx_tile_green,
+            "tile_red" to R.raw.sfx_tile_red,
+            "tile_blue" to R.raw.sfx_tile_blue,
+            "combo_trigger" to R.raw.sfx_combo_trigger,
+            "heart_lose" to R.raw.sfx_heart_lose,
+            "heart_heal" to R.raw.sfx_heart_heal,
+            "shield_block" to R.raw.sfx_shield_block,
+            "help_chime" to R.raw.sfx_help_chime,
+            "backstab_slash" to R.raw.sfx_backstab_slash,
+            "trap_snap" to R.raw.sfx_trap_snap,
+            "obstruct_thud" to R.raw.sfx_obstruct_thud,
+            "ability_cast" to R.raw.sfx_ability_cast,
+            "unlock_chime" to R.raw.sfx_unlock_chime,
+            "victory_fanfare" to R.raw.sfx_victory_fanfare,
+            "beast_roar" to R.raw.sfx_beast_roar,
+            "weather_thunder" to R.raw.sfx_weather_thunder,
+            "portal_warp" to R.raw.sfx_portal_warp
         )
-        keys.forEach { key ->
-            val resId = appContext.resources.getIdentifier("sfx_$key", "raw", appContext.packageName)
-            if (resId != 0) {
-                runCatching { rawSfxMap[key] = soundPool.load(appContext, resId, 1) }
-            }
+
+        fun resolveBgmResId(siteId: String, intense: Boolean): Int? = when (siteId) {
+            "emerald_canopy" -> if (intense) R.raw.bgm_emerald_canopy_intense else R.raw.bgm_emerald_canopy
+            "sunken_ruins" -> if (intense) R.raw.bgm_sunken_ruins_intense else R.raw.bgm_sunken_ruins
+            "volcanic_cavern" -> if (intense) R.raw.bgm_volcanic_cavern_intense else R.raw.bgm_volcanic_cavern
+            "mystic_swamp" -> if (intense) R.raw.bgm_mystic_swamp_intense else R.raw.bgm_mystic_swamp
+            "menu" -> R.raw.bgm_menu
+            else -> R.raw.bgm_menu
         }
     }
 
@@ -151,11 +179,8 @@ class SynthesizedAudioEngine(context: Context) {
 
         val siteSnapshot = currentSiteId
         val intenseSnapshot = isIntenseMode
-        // Try real raw audio via Media3 ExoPlayer first
-        val rawName = if (intenseSnapshot) "bgm_${siteSnapshot}_intense" else "bgm_$siteSnapshot"
-        val rawResId = appContext.resources.getIdentifier(rawName, "raw", appContext.packageName)
-            .takeIf { it != 0 }
-            ?: appContext.resources.getIdentifier("bgm_$siteSnapshot", "raw", appContext.packageName)
+        // Try real raw audio via Media3 ExoPlayer first using compile-time R.raw references
+        val rawResId = resolveBgmResId(siteSnapshot, intenseSnapshot) ?: 0
 
         if (rawResId != 0) {
             mainHandler.post {

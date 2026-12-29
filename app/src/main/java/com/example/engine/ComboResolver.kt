@@ -23,67 +23,72 @@ object ComboResolver {
         val results = mutableListOf<ComboTriggerResult>()
         val tags = event.tags
 
-        // 1. Vine Cleaver: Machete + PLANT Red Tile
+        // 1. Vine Cleaver: Machete + PLANT Red Tile (single-use save)
         if (player.hasItem(ItemType.MACHETE) && event.color == TileType.RED && "PLANT" in tags) {
             results += ComboTriggerResult(
                 name = "Vine Cleaver!",
-                description = "Machete slashes the hazard away: +2 tiles & +40G.",
+                description = "Machete slashes the hazard away: +2 tiles & +40G (consumed).",
                 sourceLabel = "Machete",
                 targetLabel = event.title,
                 negatePenalty = true,
                 bonusTiles = 2,
-                bonusGold = 40
+                bonusGold = 40,
+                consumeItem = ItemType.MACHETE
             )
         }
 
-        // 2. Venom Immunity: Antidote + POISON tile
+        // 2. Venom Immunity: Antidote + POISON tile (single-use save)
         if (player.hasItem(ItemType.ANTIDOTE) && "POISON" in tags && event.color != TileType.GREEN) {
             results += ComboTriggerResult(
                 name = "Venom Immunity!",
-                description = "Antidote purges toxin, heals +1 Heart & grants Shield.",
+                description = "Antidote purges toxin, heals +1 Heart & grants Shield (consumed).",
                 sourceLabel = "Antidote",
                 targetLabel = "Poison",
                 negatePenalty = true,
                 bonusHearts = 1,
                 addStatus = StatusType.SHIELDED,
-                clearPoison = true
+                clearPoison = true,
+                consumeItem = ItemType.ANTIDOTE
             )
         }
 
-        // 3. Fire Repellent: Torch + BEAST/AMBUSH Red tile
+        // 3. Fire Repellent: Torch + BEAST/AMBUSH Red tile (single-use save)
         if (player.hasItem(ItemType.TORCH) && event.color == TileType.RED && ("BEAST" in tags || "AMBUSH" in tags)) {
             results += ComboTriggerResult(
                 name = "Fire Repellent!",
-                description = "Torch scares the beast toward the closest rival (-2 tiles)!",
+                description = "Torch scares the beast toward the closest rival (-2 tiles, consumed)!",
                 sourceLabel = "Torch",
                 targetLabel = "Beast",
                 negatePenalty = true,
-                knockRivalBack = 2
+                knockRivalBack = 2,
+                consumeItem = ItemType.TORCH
             )
         }
 
-        // 4. Master Climber: Rope + FALL/TRAP Red tile
+        // 4. Master Climber: Rope + FALL/TRAP Red tile (single-use save)
         if (player.hasItem(ItemType.ROPE) && event.color == TileType.RED && ("FALL" in tags || "TRAP" in tags)) {
             results += ComboTriggerResult(
                 name = "Master Climber!",
-                description = "Rope swings safely over danger & advances +2 tiles.",
+                description = "Rope swings safely over danger & advances +2 tiles (consumed).",
                 sourceLabel = "Rope",
                 targetLabel = "Trap/Fall",
                 negatePenalty = true,
-                bonusTiles = 2
+                bonusTiles = 2,
+                consumeItem = ItemType.ROPE
             )
         }
 
-        // 5. Hex Reflection: Amulet + CURSE tile
+        // 5. Hex Reflection: Amulet + CURSE tile (single-use save)
         if (player.hasItem(ItemType.AMULET) && "CURSE" in tags) {
             results += ComboTriggerResult(
                 name = "Hex Reflection!",
-                description = "Amulet bounces the curse to the leader & grants +50G!",
+                description = "Amulet bounces the curse to the leader & grants +50G (consumed)!",
                 sourceLabel = "Amulet",
                 targetLabel = "Curse",
                 negatePenalty = true,
                 reflectCurseToLeader = true,
-                bonusGold = 50
+                bonusGold = 50,
+                consumeItem = ItemType.AMULET
             )
         }
 
@@ -188,9 +193,10 @@ object ComboResolver {
         if (player.hasStatus(StatusType.POISONED) && "FORTUNE" in tags) {
             results += ComboTriggerResult(
                 name = "Poisoned Greed!",
-                description = "Part of the bounty pays to purge Poison instantly.",
+                description = "Spends 25G from your bounty to purge Poison instantly.",
                 sourceLabel = "Poisoned",
                 targetLabel = "Fortune",
+                bonusGold = -25,
                 clearPoison = true
             )
         }
@@ -206,9 +212,10 @@ object ComboResolver {
             )
         }
 
-        // 16. Herbalist's Brew: Jungle Botanist + PLANT or HEAL tile
+        // 16. Herbalist's Brew: Jungle Botanist + PLANT or HEAL tile (skip G05 Antidote Herbs collision)
         if (player.explorer == ExplorerType.JUNGLE_BOTANIST && ("PLANT" in tags || "HEAL" in tags) &&
-            player.inventory.size < 3 && !player.hasItem(ItemType.ANTIDOTE)
+            player.inventory.size < 3 && !player.hasItem(ItemType.ANTIDOTE) &&
+            event.itemReward != ItemType.ANTIDOTE
         ) {
             results += ComboTriggerResult(
                 name = "Herbalist's Brew!",

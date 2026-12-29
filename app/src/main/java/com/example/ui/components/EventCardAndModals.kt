@@ -135,6 +135,7 @@ fun EventCardModal(
     isBotTurn: Boolean,
     adRerollUsed: Boolean = false,
     rotate180: Boolean = false,
+    isRelicHunter: Boolean = false,
     onSelectChoice: (String) -> Unit,
     onWatchAdReroll: () -> Unit = {},
     onContinue: () -> Unit
@@ -445,7 +446,22 @@ fun EventCardModal(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    if (isChoiceMode && !isBotTurn) {
+                    val isChestGambleEvent = isChoiceMode &&
+                        pending.event.color == TileType.BLUE &&
+                        pending.event.choices.size in 2..3 && (
+                            pending.event.id in setOf("B01", "B02", "B03", "B10", "B12", "B14", "B17", "B20", "B24", "B25", "B29", "B33") ||
+                                pending.event.tags.any { it in setOf("GAMBLE", "TREASURE", "MYSTERY", "CHEST") }
+                            )
+
+                    if (isChestGambleEvent) {
+                        TempleChestGambleSection(
+                            choices = pending.event.choices,
+                            isRelicHunter = isRelicHunter,
+                            isBotTurn = isBotTurn,
+                            botSelectedChoiceId = pending.botSelectedChoiceId,
+                            onPickChoice = onSelectChoice
+                        )
+                    } else if (isChoiceMode && !isBotTurn) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             pending.event.choices.forEach { choice ->
                                 JewelActionButton(
@@ -887,10 +903,17 @@ private fun eventCategoryBadge(event: TileEvent): Triple<String, ImageVector, Co
 @Composable
 fun PlayerInspectDialog(
     player: PlayerState,
+    rotate180: Boolean = false,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss) {
-        CarvedWoodPanel(cornerRadius = 20.dp, borderColor = player.explorer.accentColor, modifier = Modifier.fillMaxWidth()) {
+        CarvedWoodPanel(
+            cornerRadius = 20.dp,
+            borderColor = player.explorer.accentColor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { if (rotate180) rotationZ = 180f }
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -943,13 +966,31 @@ fun PlayerInspectDialog(
                 val cdText = if (player.activeCooldown > 0) " (Cooldown: ${player.activeCooldown}T)" else " (READY)"
                 GuideBullet("Active: ${player.explorer.activeName}$cdText", player.explorer.activeDesc)
 
-                // Inventory Gear
-                Text("RELICS & GEAR (${player.inventory.size}/3)", style = MaterialTheme.typography.labelMedium, color = BrightGold)
+                // Inventory Gear (tappable for crisp 1-line combo counter tooltips!)
+                var selectedGearHint by remember { mutableStateOf<String?>(null) }
+                Text("RELICS & GEAR (${player.inventory.size}/3) • tap for combo", style = MaterialTheme.typography.labelMedium, color = BrightGold)
                 if (player.inventory.isEmpty()) {
                     Text("No gear carried yet.", style = MaterialTheme.typography.bodySmall, color = ParchmentMid)
                 } else {
                     player.inventory.forEach { item ->
-                        GuideBullet(item.displayName, item.shortDesc)
+                        val hint = item.comboHint()
+                        val expanded = selectedGearHint == hint
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (expanded) EmeraldGlow.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.25f))
+                                .border(1.dp, if (expanded) BrightGold else CarvedBronze.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                .clickable { selectedGearHint = if (expanded) null else hint }
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Text(item.displayName, style = MaterialTheme.typography.labelMedium, color = BrightGold, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (expanded) hint else item.shortDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (expanded) ParchmentLight else ParchmentMid
+                            )
+                        }
                     }
                 }
 

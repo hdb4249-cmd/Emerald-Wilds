@@ -68,6 +68,7 @@ import com.example.domain.model.ExpeditionSite
 import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.ExplorerType
 import com.example.domain.model.LobbySeatConfig
+import com.example.domain.model.MatchLength
 import com.example.domain.model.PlayMode
 import com.example.ui.MainUiState
 import com.example.ui.components.BiomeAmbientParticles
@@ -104,6 +105,7 @@ fun LobbyScreen(
     onWatchAdSiteTrial: (String) -> Unit = {},
     onToggleExactRoll: () -> Unit,
     onSelectPlayMode: (PlayMode) -> Unit,
+    onSelectMatchLength: (MatchLength) -> Unit = {},
     onStartExpedition: () -> Unit
 ) {
     val activeSite = ExpeditionSites.byId(uiState.selectedSiteId)
@@ -186,6 +188,46 @@ fun LobbyScreen(
                         ) {
                             Text(
                                 text = if (mode == PlayMode.TABLETOP_FLAT) "TABLETOP (FLAT)" else "HANDHELD",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) BrightGold else ParchmentMid,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                // Match Length Toggle: Sprint (50 Tiles, ~6 min) vs Full Expedition (100 Tiles, ~15 min)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MahoganyDark.copy(alpha = 0.85f))
+                        .border(1.2.dp, CarvedBronze, RoundedCornerShape(12.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MatchLength.entries.forEach { length ->
+                        val selected = uiState.matchLength == length
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (selected) BrightGold.copy(alpha = 0.22f) else Color.Transparent
+                                )
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) BrightGold else CarvedBronze.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(9.dp)
+                                )
+                                .clickable { onSelectMatchLength(length) }
+                                .testTag("match_length_${length.goalTile}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${length.label.uppercase()} (${length.goalTile}T • ${length.approxMinutes})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (selected) BrightGold else ParchmentMid,
                                 fontWeight = FontWeight.ExtraBold,
@@ -361,7 +403,7 @@ fun LobbyScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             JewelActionButton(
-                text = "START EXPEDITION (${uiState.seats.size}P)",
+                text = "START EXPEDITION (${uiState.seats.size}P • ${uiState.matchLength.goalTile}T)",
                 isGoldStyle = true,
                 onClick = onStartExpedition,
                 modifier = Modifier

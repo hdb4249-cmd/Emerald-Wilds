@@ -1,12 +1,14 @@
 package com.example
 
 import com.example.ads.AdMobManager
+import com.example.audio.SynthesizedAudioEngine
 import com.example.domain.model.BotDifficulty
 import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.ExplorerType
 import com.example.domain.model.GlobalWeather
 import com.example.domain.model.ItemType
 import com.example.domain.model.LobbySeatConfig
+import com.example.domain.model.MatchLength
 import com.example.domain.model.PlayerState
 import com.example.domain.model.StatusEffect
 import com.example.domain.model.StatusType
@@ -21,6 +23,7 @@ import com.example.engine.TileEventRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -512,5 +515,345 @@ class GameEngineUnitTest {
         assertTrue(AdMobManager.isCooldownElapsed(lastShownAtMs = 0L, nowMs = 1_000L))
         assertFalse(AdMobManager.isCooldownElapsed(lastShownAtMs = 100_000L, nowMs = 399_999L))
         assertTrue(AdMobManager.isCooldownElapsed(lastShownAtMs = 100_000L, nowMs = 400_000L))
+    }
+
+    @Test
+    fun directRawAudioMapsCoverAllBundledTracks() {
+        assertEquals(23, SynthesizedAudioEngine.RAW_SFX_MAP.size)
+        SynthesizedAudioEngine.RAW_SFX_MAP.forEach { (key, resId) ->
+            assertTrue("Expected valid R.raw id for sfx $key", resId != 0)
+        }
+        val bgmIds = mutableSetOf<Int>()
+        listOf("emerald_canopy", "sunken_ruins", "volcanic_cavern", "mystic_swamp").forEach { site ->
+            val calm = SynthesizedAudioEngine.resolveBgmResId(site, intense = false)
+            val intense = SynthesizedAudioEngine.resolveBgmResId(site, intense = true)
+            assertNotNull(calm)
+            assertNotNull(intense)
+            assertTrue("Expected calm and intense BGM to differ for $site", calm != intense)
+            bgmIds.add(calm!!)
+            bgmIds.add(intense!!)
+        }
+        val menu = SynthesizedAudioEngine.resolveBgmResId("menu", intense = false)
+        assertNotNull(menu)
+        bgmIds.add(menu!!)
+        assertEquals(9, bgmIds.size)
+    }
+
+    @Test
+    fun sprint50BoardHas51NodesGateAt25AndScalesBountyAt8Lead() {
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        val state = GameEngine.createNewMatch(
+            seats = seats,
+            siteId = ExpeditionSites.EMERALD_CANOPY.id,
+            exactRollRequired = false,
+            seed = 77L,
+            matchLength = MatchLength.SPRINT_50
+        )
+        assertEquals(50, state.goalTile)
+        assertEquals(51, state.boardTiles.size)
+        assertEquals(TileType.START, state.boardTiles.first().type)
+        assertEquals(TileType.TEMPLE, state.boardTiles.last().type)
+        assertEquals(listOf(25), state.matchLength.gateTiles)
+        assertEquals(8, state.matchLength.bountyLeadThreshold)
+        assertTrue(state.isTileRevealed(50))
+
+        // 7-tile lead in Sprint does not trigger Bounty
+        val lead7 = state.copy(
+            players = state.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 12) else p.copy(tileIndex = 5) }
+        )
+        assertNull(GameEngine.updateLeaderBounty(lead7).bountyPlayerId)
+
+        // 8-tile lead in Sprint DOES trigger Bounty
+        val lead8 = state.copy(
+            players = state.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 13) else p.copy(tileIndex = 5) }
+        )
+        assertEquals(0, GameEngine.updateLeaderBounty(lead8).bountyPlayerId)
+    }
+
+    @Test
+    fun milestoneGateAwardsFirstCrossBonusOnce() {
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        val initial = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 15L)
+        val startGoldP0 = initial.players[0].gold
+        val startGoldP1 = initial.players[1].gold
+
+        // First explorer crosses gate #25 -> claims +60G
+        val (afterP0, msgP0) = GameEngine.checkMilestoneGateCrossing(initial, playerIdx = 0, newTileIndex = 26)
+        assertNotNull(msgP0)
+        assertEquals(startGoldP0 + GameEngine.GATE_BONUS_GOLD, afterP0.players[0].gold)
+        assertTrue(25 in afterP0.claimedGates)
+
+        // Second explorer crosses gate #25 -> no duplicate bonus
+        val (afterP1, msgP1) = GameEngine.checkMilestoneGateCrossing(afterP0, playerIdx = 1, newTileIndex = 27)
+        assertNull(msgP1)
+        assertEquals(startGoldP1, afterP1.players[1].gold)
+    }
+
+    @Test
+    fun leaderBountyTransfersOnBackstabAndClears() {
+        val seats = listOf(
+            LobbySeatConfig(0, "Hunter", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "Leader", ExplorerType.RELIC_HUNTER, false)
+        )
+        var state = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 29L)
+        state = state.copy(
+            players = state.players.mapIndexed { idx, p ->
+                if (idx == 1) p.copy(tileIndex = 20, gold = 120) else p.copy(tileIndex = 6, gold = 100)
+            },
+            activePlayerIndex = 0
+        )
+        state = GameEngine.updateLeaderBounty(state)
+        assertEquals(1, state.bountyPlayerId)
+
+        val (afterBackstab, msg) = GameEngine.applyPreRollTacticalAction(
+            state = state,
+            action = TacticalActionType.BACKSTAB,
+            targetPlayerId = 1,
+            useCharge = true
+        )
+        assertTrue(msg.contains("BOUNTY CLAIMED"))
+        assertNull(afterBackstab.bountyPlayerId)
+        assertEquals(100 + 45 + GameEngine.BOUNTY_GOLD, afterBackstab.players[0].gold)
+        assertEquals(120 - 45, afterBackstab.players[1].gold)
+    }
+
+    @Test
+    fun diceRollBreakdownIncludesModifiers() {
+        val swiftPlayer = PlayerState(
+            id = 0,
+            name = "Runner",
+            explorer = ExplorerType.SAFARI_SCOUT,
+            statuses = listOf(StatusEffect(StatusType.SWIFT, 2)),
+            dashBonus = 3
+        )
+        val outcome = GameEngine.calculateRoll(swiftPlayer, Random(42))
+        assertEquals(outcome.die1 + outcome.die2 + 2 + 3 + (if (outcome.wasDoubles) 1 else 0), outcome.totalMove)
+        assertTrue("Expected formula in breakdown: ${outcome.breakdown}", outcome.breakdown.contains("${outcome.die1} + ${outcome.die2} = ${outcome.totalMove}"))
+        assertTrue("Expected +2 Swift in breakdown: ${outcome.breakdown}", outcome.breakdown.contains("+2 Swift"))
+        assertTrue("Expected +3 Dash in breakdown: ${outcome.breakdown}", outcome.breakdown.contains("+3 Dash"))
+
+        val rootedPlayer = swiftPlayer.copy(statuses = listOf(StatusEffect(StatusType.ROOTED, 1)))
+        val rooted = GameEngine.calculateRoll(rootedPlayer, Random(1))
+        assertEquals(0, rooted.totalMove)
+        assertEquals("ROOTED (0)", rooted.breakdown)
+    }
+
+    @Test
+    fun campGatesArePlacedAt25_50_75AndGrantEmeraldCanopyBonus() {
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        val full = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 12L)
+        assertEquals(TileType.CAMP, full.boardTiles[25].type)
+        assertEquals(TileType.CAMP, full.boardTiles[50].type)
+        assertEquals(TileType.CAMP, full.boardTiles[75].type)
+
+        val onCamp25 = full.copy(
+            players = full.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 25, tacticalCharges = 0, gold = 100) else p }
+        )
+        val landed = GameEngine.resolveTileLanding(onCamp25)
+        assertEquals(130, landed.players[0].gold) // +30G Emerald Canopy camp crate
+        assertEquals(1, landed.players[0].tacticalCharges) // +1 Charge bonus
+
+        val sprint = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 12L, matchLength = MatchLength.SPRINT_50)
+        assertEquals(TileType.CAMP, sprint.boardTiles[25].type)
+        assertEquals(TileType.TEMPLE, sprint.boardTiles[50].type)
+    }
+
+    @Test
+    fun defensiveGearIsConsumedAfterOneTriggeredSave() {
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        val base = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 88L)
+        val vines = TileEventRegistry.RED_EVENTS.first { it.id == "R03" } // PLANT red
+        val macheteState = base.copy(
+            boardTiles = base.boardTiles.map { if (it.index == 4) it.copy(type = TileType.RED, assignedEventId = vines.id) else it },
+            players = base.players.mapIndexed { idx, p ->
+                if (idx == 0) p.copy(tileIndex = 4, inventory = listOf(ItemType.MACHETE)) else p
+            }
+        )
+        val afterVine = GameEngine.resolveTileLanding(macheteState)
+        assertFalse("Machete must be consumed after Vine Cleaver triggers", afterVine.players[0].hasItem(ItemType.MACHETE))
+        assertEquals(6, afterVine.players[0].tileIndex) // +2 tiles from Vine Cleaver
+
+        // Verify all 5 defensive combos declare consumeItem
+        assertEquals(ItemType.MACHETE, ComboResolver.evaluate(PlayerState(0, "A", ExplorerType.SAFARI_SCOUT, inventory = listOf(ItemType.MACHETE)), vines, GlobalWeather.CLEAR).first { it.name == "Vine Cleaver!" }.consumeItem)
+        assertEquals(ItemType.ANTIDOTE, ComboResolver.evaluate(PlayerState(0, "A", ExplorerType.SAFARI_SCOUT, inventory = listOf(ItemType.ANTIDOTE)), TileEventRegistry.RED_EVENTS.first { it.id == "R02" }, GlobalWeather.CLEAR).first { it.name == "Venom Immunity!" }.consumeItem)
+        assertEquals(ItemType.TORCH, ComboResolver.evaluate(PlayerState(0, "A", ExplorerType.SAFARI_SCOUT, inventory = listOf(ItemType.TORCH)), TileEventRegistry.RED_EVENTS.first { it.id == "R14" }, GlobalWeather.CLEAR).first { it.name == "Fire Repellent!" }.consumeItem)
+        assertEquals(ItemType.ROPE, ComboResolver.evaluate(PlayerState(0, "A", ExplorerType.SAFARI_SCOUT, inventory = listOf(ItemType.ROPE)), TileEventRegistry.RED_EVENTS.first { it.id == "R01" }, GlobalWeather.CLEAR).first { it.name == "Master Climber!" }.consumeItem)
+        assertEquals(ItemType.AMULET, ComboResolver.evaluate(PlayerState(0, "A", ExplorerType.SAFARI_SCOUT, inventory = listOf(ItemType.AMULET)), TileEventRegistry.RED_EVENTS.first { it.id == "R06" }, GlobalWeather.CLEAR).first { it.name == "Hex Reflection!" }.consumeItem)
+
+        // R24 Shadow Stalker consumes Torch on save
+        val stalker = TileEventRegistry.RED_EVENTS.first { it.id == "R24" }
+        val r24State = base.copy(
+            boardTiles = base.boardTiles.map { if (it.index == 6) it.copy(type = TileType.RED, assignedEventId = stalker.id) else it },
+            players = base.players.mapIndexed { idx, p ->
+                if (idx == 0) p.copy(tileIndex = 6, hearts = 3, inventory = listOf(ItemType.TORCH)) else p
+            }
+        )
+        val afterR24 = GameEngine.resolveTileLanding(r24State)
+        assertEquals(3, afterR24.players[0].hearts)
+        assertFalse(afterR24.players[0].hasItem(ItemType.TORCH))
+    }
+
+    @Test
+    fun phantomDiceStacksWithSwiftDashCappedAndConfused() {
+        val buffedPhantom = PlayerState(
+            id = 0,
+            name = "Scout",
+            explorer = ExplorerType.SAFARI_SCOUT,
+            statuses = listOf(
+                StatusEffect(StatusType.PHANTOM_DICE, 1),
+                StatusEffect(StatusType.SWIFT, 2)
+            ),
+            dashBonus = 3
+        )
+        val rng = Random(7)
+        repeat(40) {
+            val roll = GameEngine.calculateRoll(buffedPhantom, rng)
+            val expectedBase = if (roll.wasDoubles) 6 else -2
+            assertEquals("Phantom Dice should stack +2 Swift and +3 Dash", expectedBase + 5, roll.totalMove)
+            assertTrue(roll.breakdown.contains("+2 Swift"))
+            assertTrue(roll.breakdown.contains("+3 Dash"))
+        }
+
+        val cappedPhantom = PlayerState(
+            id = 0,
+            name = "Capped",
+            explorer = ExplorerType.SAFARI_SCOUT,
+            statuses = listOf(
+                StatusEffect(StatusType.PHANTOM_DICE, 1),
+                StatusEffect(StatusType.CAPPED_FOUR, 1),
+                StatusEffect(StatusType.CONFUSED, 1)
+            )
+        )
+        repeat(20) {
+            val roll = GameEngine.calculateRoll(cappedPhantom, Random(it))
+            if (roll.wasDoubles) {
+                assertEquals(-4, roll.totalMove) // +6 capped to 4, then Confused flips to -4
+            } else {
+                assertEquals(-1, roll.totalMove) // -2 -> coerceAtLeast(1) negated to -1
+            }
+        }
+    }
+
+    @Test
+    fun botanistDoesNotTriggerHerbalistsBrewOnAntidoteHerbs() {
+        val botanist = PlayerState(0, "Flora", ExplorerType.JUNGLE_BOTANIST, inventory = emptyList())
+        val g05 = TileEventRegistry.GREEN_EVENTS.first { it.id == "G05" }
+        val combos = ComboResolver.evaluate(botanist, g05, GlobalWeather.CLEAR)
+        assertFalse("Herbalist's Brew must not collide with G05 Antidote Herbs", combos.any { it.name == "Herbalist's Brew!" })
+
+        val g02 = TileEventRegistry.GREEN_EVENTS.first { it.id == "G02" }
+        val g02Combos = ComboResolver.evaluate(botanist, g02, GlobalWeather.CLEAR)
+        assertTrue("Herbalist's Brew should still trigger on Healing Spring", g02Combos.any { it.name == "Herbalist's Brew!" })
+    }
+
+    @Test
+    fun poisonedGreedDeducts25GoldAndHelpSummaryAdvertisesHeal() {
+        assertTrue(TacticalActionType.HELP.summary.contains("+1 Heart"))
+
+        val fortuneEvent = TileEventRegistry.GREEN_EVENTS.first { it.id == "G04" } // +100G FORTUNE
+        val poisonedPlayer = PlayerState(
+            id = 0,
+            name = "Greedy",
+            explorer = ExplorerType.SAFARI_SCOUT,
+            gold = 100,
+            statuses = listOf(StatusEffect(StatusType.POISONED, 2))
+        )
+        val combo = ComboResolver.evaluate(poisonedPlayer, fortuneEvent, GlobalWeather.CLEAR)
+            .first { it.name == "Poisoned Greed!" }
+        assertEquals(-25, combo.bonusGold)
+
+        val seats = listOf(
+            LobbySeatConfig(0, "Greedy", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        val base = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 4L)
+        val state = base.copy(
+            boardTiles = base.boardTiles.map { if (it.index == 5) it.copy(type = TileType.GREEN, assignedEventId = fortuneEvent.id) else it },
+            players = base.players.mapIndexed { idx, p ->
+                if (idx == 0) p.copy(tileIndex = 5, gold = 100, statuses = listOf(StatusEffect(StatusType.POISONED, 2))) else p
+            }
+        )
+        val resolved = GameEngine.resolveTileLanding(state)
+        assertFalse(resolved.players[0].hasStatus(StatusType.POISONED))
+        assertEquals(175, resolved.players[0].gold) // 100 + 100 - 25
+    }
+
+    @Test
+    fun heartDeltaUsesExplicitGoldAndMoveDeltasAndR14ChecksAlone() {
+        val r07 = TileEventRegistry.RED_EVENTS.first { it.id == "R07" }
+        val r12 = TileEventRegistry.RED_EVENTS.first { it.id == "R12" }
+        val r14 = TileEventRegistry.RED_EVENTS.first { it.id == "R14" }
+        val r26 = TileEventRegistry.RED_EVENTS.first { it.id == "R26" }
+        assertEquals(-2, r07.moveDelta)
+        assertEquals(0, r07.goldDelta)
+        assertEquals(-40, r12.goldDelta)
+        assertEquals(0, r12.moveDelta)
+        assertEquals(-3, r14.moveDelta)
+        assertEquals(-35, r26.goldDelta)
+
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        val base = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 10L)
+        val r12State = base.copy(
+            boardTiles = base.boardTiles.map { if (it.index == 10) it.copy(type = TileType.RED, assignedEventId = r12.id) else it },
+            players = base.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 10, gold = 90, hearts = 3) else p }
+        )
+        val afterR12 = GameEngine.resolveTileLanding(r12State)
+        assertEquals(2, afterR12.players[0].hearts)
+        assertEquals(50, afterR12.players[0].gold)
+        assertEquals(10, afterR12.players[0].tileIndex)
+
+        // R14: sharing tile with rival avoids the -3 retreat
+        val r14Shared = base.copy(
+            boardTiles = base.boardTiles.map { if (it.index == 10) it.copy(type = TileType.RED, assignedEventId = r14.id) else it },
+            players = base.players.map { it.copy(tileIndex = 10, hearts = 3) }
+        )
+        val afterShared = GameEngine.resolveTileLanding(r14Shared)
+        assertEquals(10, afterShared.players[0].tileIndex)
+
+        // R14: alone on tile retreats 3 tiles
+        val r14Alone = r14Shared.copy(
+            players = r14Shared.players.mapIndexed { idx, p -> if (idx == 1) p.copy(tileIndex = 2) else p }
+        )
+        val afterAlone = GameEngine.resolveTileLanding(r14Alone)
+        assertEquals(7, afterAlone.players[0].tileIndex)
+    }
+
+    @Test
+    fun mapmakerAutoRevealsThreeTilesAheadOnStartAndTurnHandoff() {
+        val seats = listOf(
+            LobbySeatConfig(0, "Carto", ExplorerType.MAPMAKER, false),
+            LobbySeatConfig(1, "Rival", ExplorerType.SAFARI_SCOUT, false)
+        )
+        val start = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 9L)
+        assertTrue(start.isTileRevealed(1))
+        assertTrue(start.isTileRevealed(2))
+        assertTrue(start.isTileRevealed(3))
+        assertFalse(start.isTileRevealed(4))
+
+        val moved = start.copy(
+            activePlayerIndex = 1,
+            players = start.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 10) else p }
+        )
+        val handedBack = GameEngine.finishTurn(moved)
+        assertEquals(0, handedBack.activePlayerIndex)
+        assertTrue(handedBack.isTileRevealed(11))
+        assertTrue(handedBack.isTileRevealed(12))
+        assertTrue(handedBack.isTileRevealed(13))
+        assertFalse(handedBack.isTileRevealed(14))
     }
 }
