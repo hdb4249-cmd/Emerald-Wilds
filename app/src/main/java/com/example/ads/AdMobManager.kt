@@ -33,6 +33,8 @@ import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.interstitial.InterstitialAd
+import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import com.google.android.ump.ConsentRequestParameters
@@ -45,10 +47,23 @@ import com.google.android.ump.UserMessagingPlatform
 object AdMobManager {
     const val TEST_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/9214589741"
     const val TEST_REWARDED_AD_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
+    const val TEST_INTERSTITIAL_AD_UNIT_ID = "ca-app-pub-3940256099942544/1033173712"
+    const val INTERSTITIAL_COOLDOWN_MS = 5 * 60 * 1000L
 
     private var initialized = false
     private var rewardedAd: RewardedAd? = null
     private var isLoadingRewarded = false
+    private var interstitialAd: InterstitialAd? = null
+    private var isLoadingInterstitial = false
+    private var lastInterstitialShownAtMs = 0L
+
+    fun isCooldownElapsed(lastShownAtMs: Long, nowMs: Long, cooldownMs: Long = INTERSTITIAL_COOLDOWN_MS): Boolean {
+        return lastShownAtMs <= 0L || (nowMs - lastShownAtMs) >= cooldownMs
+    }
+
+    fun canShowInterstitial(nowMs: Long = System.currentTimeMillis()): Boolean {
+        return isCooldownElapsed(lastInterstitialShownAtMs, nowMs)
+    }
 
     fun initializeWithConsent(activity: Activity) {
         if (initialized) return
@@ -79,6 +94,7 @@ object AdMobManager {
         runCatching {
             MobileAds.initialize(context) {
                 preloadRewardedAd(context)
+                preloadInterstitialAd(context)
             }
         }
     }
@@ -105,6 +121,31 @@ object AdMobManager {
             )
         }.onFailure {
             isLoadingRewarded = false
+        }
+    }
+
+    fun preloadInterstitialAd(context: Context) {
+        if (isLoadingInterstitial || interstitialAd != null) return
+        isLoadingInterstitial = true
+        runCatching {
+            InterstitialAd.load(
+                context,
+                TEST_INTERSTITIAL_AD_UNIT_ID,
+                AdRequest.Builder().build(),
+                object : InterstitialAdLoadCallback() {
+                    override fun onAdLoaded(ad: InterstitialAd) {
+                        interstitialAd = ad
+                        isLoadingInterstitial = false
+                    }
+
+                    override fun onAdFailedToLoad(error: LoadAdError) {
+                        interstitialAd = null
+                        isLoadingInterstitial = false
+                    }
+                }
+            )
+        }.onFailure {
+            isLoadingInterstitial = false
         }
     }
 
@@ -136,6 +177,49 @@ object AdMobManager {
         }
         ad.show(activity) {
             onRewarded()
+        }
+    }
+
+    /**
+     * Shows a frequency-capped Interstitial Ad (min 5-minute cooldown).
+     * Always invokes [onComplete] immediately when ineligible or unavailable so navigation never stalls.
+     */
+    fun showInterstitialIfReady(
+        activity: Activity?,
+        onComplete: () -> Unit
+    ) {
+        val ad = interstitialAd
+        val now = System.currentTimeMillis()
+        if (activity == null || activity.isFinishing || ad == null || !canShowInterstitial(now)) {
+            activity?.let { preloadInterstitialAd(it.applicationContext) }
+            onComplete()
+            return
+        }
+        interstitialAd = null
+        lastInterstitialShownAtMs = now
+        var completed = false
+        fun finishOnce() {
+            if (!completed) {
+                completed = true
+                onComplete()
+            }
+        }
+        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdDismissedFullScreenContent() {
+                preloadInterstitialAd(activity.applicationContext)
+                finishOnce()
+            }
+
+            override fun onAdFailedToShowFullScreenContent(error: AdError) {
+                preloadInterstitialAd(activity.applicationContext)
+                finishOnce()
+            }
+        }
+        runCatching {
+            ad.show(activity)
+        }.onFailure {
+            preloadInterstitialAd(activity.applicationContext)
+            finishOnce()
         }
     }
 }

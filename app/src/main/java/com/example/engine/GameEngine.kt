@@ -81,8 +81,22 @@ object GameEngine {
             players = players,
             boardTiles = tiles,
             statusBanner = openingBanner,
-            recentLog = listOf("Expedition launched at ${site.name} (${site.twistBadge}) — 100-tile trail (99 unique cards).")
+            recentLog = listOf("Expedition launched at ${site.name} (${site.twistBadge}) — 100-tile trail (99 unique cards)."),
+            revealedTiles = setOf(0, BoardGenerator.TOTAL_TILES)
         )
+    }
+
+    /**
+     * Splits 2–6 players evenly across the tabletop edges:
+     * bottom (upright, includes P1) gets ceil(N/2), top (rotated 180°) gets floor(N/2).
+     * Returns Pair(topPlayers, bottomPlayers).
+     */
+    fun splitTabletopPlayers(players: List<PlayerState>): Pair<List<PlayerState>, List<PlayerState>> {
+        if (players.size <= 1) return emptyList<PlayerState>() to players
+        val bottomCount = (players.size + 1) / 2
+        val bottom = players.take(bottomCount)
+        val top = players.drop(bottomCount)
+        return top to bottom
     }
 
     fun calculateRoll(player: PlayerState, random: Random = Random.Default): DiceRollOutcome {
@@ -519,6 +533,7 @@ object GameEngine {
         }
 
         val tile = state.boardTiles.getOrNull(player.tileIndex) ?: return state
+        val revealedSet = state.revealedTiles + tile.index
 
         // Check Temple Victory first
         if (tile.index >= BoardGenerator.TOTAL_TILES && player.hearts > 0) {
@@ -528,6 +543,7 @@ object GameEngine {
                 winnerId = player.id,
                 victoryByLastStanding = false,
                 matchGoldEarnedForBank = bankGold,
+                revealedTiles = revealedSet,
                 statusBanner = "${player.name} claims the Heart of the Temple!",
                 recentLog = (listOf("🏆 ${player.name} won the expedition! (+${bankGold}G banked)") + state.recentLog).take(12)
             )
@@ -567,6 +583,7 @@ object GameEngine {
                     preEventSnapshot = preSnapshot
                 ),
                 turnPhase = TurnPhase.RESOLVING_CARD,
+                revealedTiles = revealedSet,
                 statusBanner = "${player.name} found a supply crate (+${rewardGold}G)!",
                 activeVfx = ActiveVfx(kind = VfxKind.GOLD, message = "+${rewardGold}G", tileIndex = tile.index, accentHex = 0xFFFFD97D)
             )
@@ -598,7 +615,7 @@ object GameEngine {
         )
         players[playerIdx] = currentPlayer.copy(stats = updatedStats)
 
-        val tempState = state.copy(players = players, lastEvent = event)
+        val tempState = state.copy(players = players, lastEvent = event, revealedTiles = revealedSet)
         if (event.choices.isNotEmpty()) {
             val preview = "${event.title}: Choose your fate!"
             return tempState.copy(
@@ -610,6 +627,7 @@ object GameEngine {
                     preEventSnapshot = preSnapshot
                 ),
                 turnPhase = TurnPhase.CHOICE_PENDING,
+                revealedTiles = revealedSet,
                 statusBanner = "${currentPlayer.name} landed on ${event.title}!"
             )
         }
@@ -629,6 +647,7 @@ object GameEngine {
                 preEventSnapshot = preSnapshot
             ),
             turnPhase = TurnPhase.RESOLVING_CARD,
+            revealedTiles = revealedSet,
             statusBanner = summary,
             recentLog = (listOf("${currentPlayer.name}: $summary") + appliedState.recentLog).take(12),
             activeVfx = if (combos.isNotEmpty()) {
@@ -1364,6 +1383,39 @@ object GameEngine {
             activeVfx = ActiveVfx(kind = VfxKind.HAZARD, message = "${current.name} ELIMINATED!", tileIndex = current.tileIndex, accentHex = 0xFFE04848),
             floatingPopups = listOf(FloatingPopup(tileIndex = current.tileIndex, text = "OUT!", colorHex = 0xFFFF5E5B)),
             shakeTriggerId = System.nanoTime()
+        )
+    }
+
+    fun revivePlayer(state: GameState, playerIdx: Int): GameState {
+        val current = state.players.getOrNull(playerIdx) ?: return state
+        if (current.hasUsedRevive) return state
+        if (!current.isEliminated && current.hearts > 0) return state
+        val players = state.players.toMutableList()
+        players[playerIdx] = current.copy(
+            hearts = 1,
+            isEliminated = false,
+            hasUsedRevive = true,
+            statuses = addOrRefreshStatus(current.statuses, StatusType.SHIELDED, 2),
+            preRollActionUsed = false
+        )
+        val msg = "${current.name} used Emergency Revive! Restored to 1 Heart with a 2-turn Shield."
+        return state.copy(
+            players = players,
+            pendingCard = null,
+            eliminationMessage = null,
+            turnPhase = TurnPhase.PRE_ROLL,
+            statusBanner = msg,
+            recentLog = (listOf("✦ $msg") + state.recentLog).take(12),
+            activeVfx = ActiveVfx(
+                kind = VfxKind.HEAL,
+                message = "${current.name} REVIVED!",
+                tileIndex = current.tileIndex,
+                targetPlayerId = current.id,
+                accentHex = 0xFF33C474
+            ),
+            floatingPopups = listOf(
+                FloatingPopup(tileIndex = current.tileIndex, text = "REVIVED!", colorHex = 0xFF33C474)
+            )
         )
     }
 

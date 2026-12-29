@@ -249,6 +249,7 @@ data class PlayerState(
     val tacticalCharges: Int = 1,
     val preRollActionUsed: Boolean = false,
     val isEliminated: Boolean = false,
+    val hasUsedRevive: Boolean = false,
     val stats: PlayerStats = PlayerStats()
 ) {
     fun hasStatus(type: StatusType): Boolean = statuses.any { it.type == type }
@@ -447,12 +448,14 @@ data class GameState(
     val floatingPopups: List<FloatingPopup> = emptyList(),
     val shakeTriggerId: Long = 0L,
     val adRerollUsedThisTurn: Boolean = false,
-    val matchGoldEarnedForBank: Int = 0
+    val matchGoldEarnedForBank: Int = 0,
+    val revealedTiles: Set<Int> = setOf(0, 100)
 ) {
     val activePlayer: PlayerState? get() = players.getOrNull(activePlayerIndex)
     val alivePlayers: List<PlayerState> get() = players.filter { !it.isEliminated }
     val maxTileReached: Int get() = players.filter { !it.isEliminated }.maxOfOrNull { it.tileIndex } ?: (players.maxOfOrNull { it.tileIndex } ?: 0)
     val isLateGameIntensity: Boolean get() = maxTileReached >= 75
+    fun isTileRevealed(index: Int): Boolean = index == 0 || index == 100 || index in revealedTiles
     val currentZoneName: String
         get() = when {
             maxTileReached >= 76 -> "Inner Temple Ascent"

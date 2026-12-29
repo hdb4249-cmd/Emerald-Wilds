@@ -44,7 +44,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ads.AdMobManager
 import com.example.domain.model.AppScreen
 import com.example.domain.model.ExpeditionSites
+import com.example.domain.model.PlayMode
 import com.example.domain.model.TurnPhase
+import com.example.engine.GameEngine
 import com.example.ui.GameViewModel
 import com.example.ui.components.CarvedWoodPanel
 import com.example.ui.components.EliminationModal
@@ -90,6 +92,26 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             activity = this@MainActivity,
                             onRewarded = { viewModel.rerollCurrentCard() },
                             onUnavailable = { msg -> viewModel.showExternalToast(msg) }
+                        )
+                    },
+                    onWatchAdSiteTrial = { siteId ->
+                        AdMobManager.showRewardedAd(
+                            activity = this@MainActivity,
+                            onRewarded = { viewModel.grantSiteTrial(siteId) },
+                            onUnavailable = { msg -> viewModel.showExternalToast(msg) }
+                        )
+                    },
+                    onWatchAdRevive = {
+                        AdMobManager.showRewardedAd(
+                            activity = this@MainActivity,
+                            onRewarded = { viewModel.reviveActivePlayer() },
+                            onUnavailable = { msg -> viewModel.showExternalToast(msg) }
+                        )
+                    },
+                    onShowInterstitial = { onDone ->
+                        AdMobManager.showInterstitialIfReady(
+                            activity = this@MainActivity,
+                            onComplete = onDone
                         )
                     }
                 )
@@ -139,7 +161,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 @Composable
 fun EmeraldWildsApp(
     viewModel: GameViewModel,
-    onWatchAdReroll: () -> Unit = {}
+    onWatchAdReroll: () -> Unit = {},
+    onWatchAdSiteTrial: (String) -> Unit = {},
+    onWatchAdRevive: () -> Unit = {},
+    onShowInterstitial: (() -> Unit) -> Unit = { it() }
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val progress by viewModel.userProgress.collectAsStateWithLifecycle()
@@ -188,7 +213,9 @@ fun EmeraldWildsApp(
                     onRenameSeat = viewModel::renameSeat,
                     onAssignExplorerToSeat = viewModel::assignExplorerToSeat,
                     onSelectOrUnlockSite = viewModel::selectOrUnlockSite,
+                    onWatchAdSiteTrial = onWatchAdSiteTrial,
                     onToggleExactRoll = viewModel::toggleExactRoll,
+                    onSelectPlayMode = viewModel::setPlayMode,
                     onStartExpedition = viewModel::startNewExpedition
                 )
 
@@ -207,17 +234,21 @@ fun EmeraldWildsApp(
                 AppScreen.VICTORY -> VictoryScreen(
                     gameState = uiState.gameState,
                     progress = progress,
-                    onPlayAgain = viewModel::startNewExpedition,
-                    onBackToLobby = { viewModel.navigateTo(AppScreen.LOBBY) }
+                    onPlayAgain = { onShowInterstitial { viewModel.startNewExpedition() } },
+                    onBackToLobby = { onShowInterstitial { viewModel.navigateTo(AppScreen.LOBBY) } }
                 )
             }
         }
 
-        // In-Game Modals
+        // In-Game Modals (automatically rotated 180° when a top-edge player is acting in Tabletop Flat Mode)
         if (uiState.screen == AppScreen.GAME) {
             val gs = uiState.gameState
             val site = ExpeditionSites.byId(gs.siteId)
             val actor = gs.activePlayer
+            val topPlayers = GameEngine.splitTabletopPlayers(gs.players).first
+            val rotateForTop = uiState.playMode == PlayMode.TABLETOP_FLAT &&
+                actor != null &&
+                topPlayers.any { it.id == actor.id }
 
             if ((gs.turnPhase == TurnPhase.CHOICE_PENDING || gs.turnPhase == TurnPhase.RESOLVING_CARD) &&
                 gs.pendingCard != null
@@ -228,6 +259,7 @@ fun EmeraldWildsApp(
                     isChoiceMode = gs.turnPhase == TurnPhase.CHOICE_PENDING,
                     isBotTurn = actor?.isBot == true,
                     adRerollUsed = gs.adRerollUsedThisTurn,
+                    rotate180 = rotateForTop,
                     onSelectChoice = { choiceId -> viewModel.selectEventChoice(choiceId) },
                     onWatchAdReroll = onWatchAdReroll,
                     onContinue = { viewModel.continueFromCard() }
@@ -238,6 +270,9 @@ fun EmeraldWildsApp(
                 EliminationModal(
                     message = gs.eliminationMessage,
                     isBotTurn = actor?.isBot == true,
+                    canRevive = actor != null && !actor.isBot && !actor.hasUsedRevive,
+                    rotate180 = rotateForTop,
+                    onWatchAdRevive = onWatchAdRevive,
                     onContinue = { viewModel.continueFromCard() }
                 )
             }
@@ -245,6 +280,7 @@ fun EmeraldWildsApp(
             if (uiState.showTacticsSheet) {
                 TacticsActionDialog(
                     gameState = gs,
+                    rotate180 = rotateForTop,
                     onExecute = viewModel::useTacticalAction,
                     onDismiss = { viewModel.setTacticsSheetVisible(false) }
                 )

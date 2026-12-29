@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.ads.AdMobManager
 import com.example.domain.model.BotDifficulty
 import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.ExplorerType
@@ -424,5 +425,92 @@ class GameEngineUnitTest {
         )
         val nextTrapTile = GameEngine.findSmartTrapTile(trapped, trapped.players[0])
         assertTrue("Smart trap should avoid occupied tile 13", nextTrapTile != 13)
+    }
+
+    @Test
+    fun mysteryTilesStartHiddenAndRevealPermanentlyOnLanding() {
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        val initial = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 21L)
+        assertEquals(setOf(0, BoardGenerator.TOTAL_TILES), initial.revealedTiles)
+        assertTrue(initial.isTileRevealed(0))
+        assertTrue(initial.isTileRevealed(100))
+        assertFalse(initial.isTileRevealed(7))
+        assertFalse(initial.isTileRevealed(55))
+
+        // Move P1 to tile 7 and resolve landing
+        val onTile7 = initial.copy(
+            players = initial.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 7) else p }
+        )
+        val resolved = GameEngine.resolveTileLanding(onTile7, Random(3))
+        assertTrue("Tile 7 must be revealed after landing", resolved.isTileRevealed(7))
+        assertFalse("Unvisited tile 8 must stay hidden", resolved.isTileRevealed(8))
+
+        // Finish turn — tile 7 stays permanently revealed!
+        val afterTurn = GameEngine.finishTurn(resolved)
+        assertTrue("Tile 7 must remain permanently revealed after turn ends", afterTurn.isTileRevealed(7))
+    }
+
+    @Test
+    fun tabletopSplitBalancesTwoToSixPlayers() {
+        val explorers = ExplorerType.entries
+        val expectedSplits = mapOf(
+            2 to (1 to 1),
+            3 to (1 to 2),
+            4 to (2 to 2),
+            5 to (2 to 3),
+            6 to (3 to 3)
+        )
+        expectedSplits.forEach { (count, expected) ->
+            val players = (0 until count).map { i ->
+                PlayerState(id = i, name = "P${i + 1}", explorer = explorers[i % explorers.size])
+            }
+            val (top, bottom) = GameEngine.splitTabletopPlayers(players)
+            assertEquals("Top count mismatch for $count players", expected.first, top.size)
+            assertEquals("Bottom count mismatch for $count players", expected.second, bottom.size)
+            assertEquals("P1 should sit upright on bottom edge", 0, bottom.first().id)
+            assertEquals(count, (top + bottom).map { it.id }.toSet().size)
+        }
+    }
+
+    @Test
+    fun revivePlayerRestoresOneHeartAndShieldOncePerMatch() {
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        var state = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 64L)
+        state = state.copy(players = state.players.mapIndexed { idx, p -> if (idx == 0) p.copy(hearts = 0) else p })
+        val eliminated = GameEngine.finishTurn(state)
+        assertEquals(TurnPhase.ELIMINATED_NOTICE, eliminated.turnPhase)
+        assertTrue(eliminated.players[0].isEliminated)
+
+        val revived = GameEngine.revivePlayer(eliminated, 0)
+        assertEquals(TurnPhase.PRE_ROLL, revived.turnPhase)
+        assertFalse(revived.players[0].isEliminated)
+        assertEquals(1, revived.players[0].hearts)
+        assertTrue(revived.players[0].hasStatus(StatusType.SHIELDED))
+        assertTrue(revived.players[0].hasUsedRevive)
+
+        // Second revive attempt for the same player must be ignored
+        val knockedOutAgain = revived.copy(
+            players = revived.players.mapIndexed { idx, p ->
+                if (idx == 0) p.copy(hearts = 0, isEliminated = true) else p
+            },
+            turnPhase = TurnPhase.ELIMINATED_NOTICE
+        )
+        val secondAttempt = GameEngine.revivePlayer(knockedOutAgain, 0)
+        assertTrue(secondAttempt.players[0].isEliminated)
+        assertEquals(0, secondAttempt.players[0].hearts)
+    }
+
+    @Test
+    fun interstitialCooldownEnforcesFiveMinutes() {
+        assertEquals(300_000L, AdMobManager.INTERSTITIAL_COOLDOWN_MS)
+        assertTrue(AdMobManager.isCooldownElapsed(lastShownAtMs = 0L, nowMs = 1_000L))
+        assertFalse(AdMobManager.isCooldownElapsed(lastShownAtMs = 100_000L, nowMs = 399_999L))
+        assertTrue(AdMobManager.isCooldownElapsed(lastShownAtMs = 100_000L, nowMs = 400_000L))
     }
 }

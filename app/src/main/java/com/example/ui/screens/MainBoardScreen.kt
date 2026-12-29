@@ -63,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -83,15 +84,18 @@ import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.ExplorerType
 import com.example.domain.model.GameSpeed
 import com.example.domain.model.GlobalWeather
+import com.example.domain.model.PlayMode
 import com.example.domain.model.PlayerState
 import com.example.domain.model.StatusType
 import com.example.domain.model.TileType
 import com.example.domain.model.TurnPhase
 import com.example.engine.BoardGenerator
+import com.example.engine.GameEngine
 import com.example.ui.MainUiState
 import com.example.ui.components.CarvedWoodPanel
 import com.example.ui.components.ExplorerAvatarBadge
 import com.example.ui.components.JewelActionButton
+import com.example.ui.components.TabletopPlayerStation
 import com.example.ui.components.VerticalTrailBoard
 import com.example.ui.components.VfxBurstOverlay
 import com.example.ui.components.WoodenDiceTray
@@ -157,6 +161,14 @@ fun MainBoardScreen(
     val shakeOffsetX = (sin(shakeProgress.value * 44f) * shakeAmplitude).roundToInt()
     val shakeOffsetY = (cos(shakeProgress.value * 36f) * shakeAmplitude * 0.6f).roundToInt()
 
+    val isTabletop = uiState.playMode == PlayMode.TABLETOP_FLAT
+    val (topPlayers, bottomPlayers) = remember(gs.players) {
+        GameEngine.splitTabletopPlayers(gs.players)
+    }
+    val leaderTile = remember(gs.players) {
+        gs.players.filter { !it.isEliminated }.maxOfOrNull { it.tileIndex } ?: -1
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -167,20 +179,60 @@ fun MainBoardScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            // 1. TOP WOODEN PLAYER HUD BAR (2–6 players, clickable to inspect)
-            TopPlayerHudBar(
-                players = gs.players,
-                activePlayerId = actor?.id,
-                onOpenMenu = onOpenMenu,
-                onOpenLog = onOpenLog,
-                onInspectPlayer = onInspectPlayer
-            )
+            if (isTabletop) {
+                // 1A. TABLETOP TOP EDGE (180° rotated stations facing players across the table)
+                if (topPlayers.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Brush.verticalGradient(listOf(MahoganyDark, MahoganyMid)))
+                            .border(width = 1.dp, color = CarvedBronze.copy(alpha = 0.55f))
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val compactTop = topPlayers.size >= 3
+                        topPlayers.forEach { p ->
+                            val isActive = p.id == actor?.id && !p.isEliminated
+                            TabletopPlayerStation(
+                                player = p,
+                                isActive = isActive,
+                                isLeader = leaderTile > 0 && p.tileIndex == leaderTile,
+                                canRoll = isActive && canHumanAct,
+                                isRolling = isActive && uiState.isDiceRolling,
+                                isMoving = isActive && uiState.isAnimatingMove,
+                                die1 = gs.die1,
+                                die2 = gs.die2,
+                                lastRollTotal = gs.lastRollTotal,
+                                rotate180 = true,
+                                compactMode = compactTop,
+                                onRollDice = onRollDice,
+                                onUseAbility = onUseAbility,
+                                onOpenTactics = onOpenTactics,
+                                onInspectPlayer = onInspectPlayer,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            } else {
+                // 1B. HANDHELD TOP WOODEN PLAYER HUD BAR (2–6 players, clickable to inspect)
+                TopPlayerHudBar(
+                    players = gs.players,
+                    activePlayerId = actor?.id,
+                    onOpenMenu = onOpenMenu,
+                    onOpenLog = onOpenLog,
+                    onInspectPlayer = onInspectPlayer
+                )
+            }
 
-            // 2. FULL-BLEED 100-TILE VERTICAL SCROLLING S-CURVE BOARD
+            // 2. FULL-BLEED 100-TILE (101-NODE) VERTICAL SCROLLING S-CURVE BOARD
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .background(site.bgBottom)
+                    .clipToBounds()
                     .offset { IntOffset(shakeOffsetX, shakeOffsetY) }
             ) {
                 VerticalTrailBoard(
@@ -196,7 +248,7 @@ fun MainBoardScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Top Overlay Column: Floating Info Pill + Speed Chip + Live Status Banner Ticker + Active Modifier Alert
+                // Top Overlay Column: Compact Edge Icons (Tabletop) + Floating Info Pill + Speed Chip + Status Ticker
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -206,9 +258,28 @@ fun MainBoardScreen(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isTabletop) {
+                            IconButton(
+                                onClick = onOpenMenu,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .shadow(4.dp, CircleShape)
+                                    .clip(CircleShape)
+                                    .background(MahoganyDark.copy(alpha = 0.92f))
+                                    .border(1.2.dp, BrightGold.copy(alpha = 0.78f), CircleShape)
+                                    .testTag("board_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = stringResource(R.string.cd_menu),
+                                    tint = BrightGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                         val weatherIcon = when (gs.weather) {
                             GlobalWeather.SUNLIT -> Icons.Rounded.WbSunny
                             GlobalWeather.MONSOON -> Icons.Rounded.WaterDrop
@@ -295,6 +366,26 @@ fun MainBoardScreen(
                                 color = if (uiState.gameSpeed == GameSpeed.NORMAL) BrightGold else EmeraldGlow,
                                 fontWeight = FontWeight.ExtraBold
                             )
+                        }
+
+                        if (isTabletop) {
+                            IconButton(
+                                onClick = onOpenLog,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .shadow(4.dp, CircleShape)
+                                    .clip(CircleShape)
+                                    .background(MahoganyDark.copy(alpha = 0.92f))
+                                    .border(1.2.dp, BrightGold.copy(alpha = 0.78f), CircleShape)
+                                    .testTag("board_log_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Leaderboard,
+                                    contentDescription = "Standings and expedition log",
+                                    tint = BrightGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
 
@@ -442,137 +533,182 @@ fun MainBoardScreen(
                 }
             }
 
-            // 3. SLIM ACTIVE ABILITY / TACTICS / CLICKABLE GEAR & STATUS STRIP
-            if (actor != null) {
+            if (isTabletop) {
+                // 3A. TABLETOP BOTTOM EDGE (Upright player stations facing near players)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MahoganyDark)
-                        .border(width = 1.dp, color = CarvedBronze.copy(alpha = 0.45f))
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .background(Brush.verticalGradient(listOf(MahoganyMid, MahoganyDark)))
+                        .border(width = 1.dp, color = CarvedBronze.copy(alpha = 0.55f))
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val silenced = actor.hasStatus(StatusType.SILENCED)
-                    val abilityReady = canHumanAct && actor.activeCooldown == 0 && !silenced
-                    CarvedWoodPanel(
-                        cornerRadius = 10.dp,
-                        borderColor = if (abilityReady) actor.explorer.accentColor else CarvedBronze.copy(alpha = 0.48f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .clickable(enabled = abilityReady, onClick = onUseAbility)
-                            .testTag("active_ability_button")
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(
-                                Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = if (abilityReady) actor.explorer.accentColor else Color.Gray,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Column {
-                                Text(actor.explorer.activeName, style = MaterialTheme.typography.labelSmall, color = ParchmentLight, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    text = if (silenced) "SILENCED" else if (actor.activeCooldown > 0) "CD ${actor.activeCooldown}T" else "READY",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 9.sp,
-                                    color = if (abilityReady) EmeraldGlow else ParchmentMid
-                                )
-                            }
-                        }
+                    val compactBottom = bottomPlayers.size >= 3
+                    bottomPlayers.forEach { p ->
+                        val isActive = p.id == actor?.id && !p.isEliminated
+                        TabletopPlayerStation(
+                            player = p,
+                            isActive = isActive,
+                            isLeader = leaderTile > 0 && p.tileIndex == leaderTile,
+                            canRoll = isActive && canHumanAct,
+                            isRolling = isActive && uiState.isDiceRolling,
+                            isMoving = isActive && uiState.isAnimatingMove,
+                            die1 = gs.die1,
+                            die2 = gs.die2,
+                            lastRollTotal = gs.lastRollTotal,
+                            rotate180 = false,
+                            compactMode = compactBottom,
+                            onRollDice = onRollDice,
+                            onUseAbility = onUseAbility,
+                            onOpenTactics = onOpenTactics,
+                            onInspectPlayer = onInspectPlayer,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-
-                    val tacticReady = canHumanAct && !actor.preRollActionUsed && (actor.tacticalCharges > 0 || actor.gold >= 40)
-                    CarvedWoodPanel(
-                        cornerRadius = 10.dp,
-                        borderColor = if (tacticReady) TrapViolet else CarvedBronze.copy(alpha = 0.48f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                }
+            } else {
+                // 3B. HANDHELD SLIM ACTIVE ABILITY / TACTICS / CLICKABLE GEAR & STATUS STRIP
+                if (actor != null) {
+                    Row(
                         modifier = Modifier
-                            .weight(1.05f)
-                            .clickable(enabled = tacticReady, onClick = onOpenTactics)
-                            .testTag("tactics_button")
+                            .fillMaxWidth()
+                            .background(MahoganyDark)
+                            .border(width = 1.dp, color = CarvedBronze.copy(alpha = 0.45f))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(
-                                Icons.Rounded.FlashOn,
-                                contentDescription = null,
-                                tint = if (tacticReady) BrightGold else Color.Gray,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Column {
-                                Text("TACTICS", style = MaterialTheme.typography.labelSmall, color = ParchmentLight, maxLines = 1)
-                                Text(
-                                    text = if (actor.preRollActionUsed) "USED" else if (actor.tacticalCharges > 0) "${actor.tacticalCharges} FREE" else "40–60G",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 9.sp,
-                                    color = if (tacticReady) BrightGold else ParchmentMid
+                        val silenced = actor.hasStatus(StatusType.SILENCED)
+                        val abilityReady = canHumanAct && actor.activeCooldown == 0 && !silenced
+                        CarvedWoodPanel(
+                            cornerRadius = 10.dp,
+                            borderColor = if (abilityReady) actor.explorer.accentColor else CarvedBronze.copy(alpha = 0.48f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .clickable(enabled = abilityReady, onClick = onUseAbility)
+                                .testTag("active_ability_button")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(
+                                    Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = if (abilityReady) actor.explorer.accentColor else Color.Gray,
+                                    modifier = Modifier.size(15.dp)
                                 )
-                            }
-                        }
-                    }
-
-                    CarvedWoodPanel(
-                        cornerRadius = 10.dp,
-                        borderColor = if (actor.statuses.isNotEmpty()) EmeraldGlow.copy(alpha = 0.8f) else CarvedBronze.copy(alpha = 0.7f),
-                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 5.dp),
-                        modifier = Modifier
-                            .weight(0.95f)
-                            .clickable { onInspectPlayer(actor.id) }
-                            .testTag("active_gear_button")
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = "GEAR ${actor.inventory.size}/3",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 9.sp,
-                                color = BrightGold
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                actor.statuses.take(2).forEach { st ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(if (st.type.isBuff) EmeraldGlow else RubyHazard)
+                                Column {
+                                    Text(actor.explorer.activeName, style = MaterialTheme.typography.labelSmall, color = ParchmentLight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = if (silenced) "SILENCED" else if (actor.activeCooldown > 0) "CD ${actor.activeCooldown}T" else "READY",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.sp,
+                                        color = if (abilityReady) EmeraldGlow else ParchmentMid
                                     )
                                 }
+                            }
+                        }
+
+                        val tacticReady = canHumanAct && !actor.preRollActionUsed && (actor.tacticalCharges > 0 || actor.gold >= 40)
+                        CarvedWoodPanel(
+                            cornerRadius = 10.dp,
+                            borderColor = if (tacticReady) TrapViolet else CarvedBronze.copy(alpha = 0.48f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                            modifier = Modifier
+                                .weight(1.05f)
+                                .clickable(enabled = tacticReady, onClick = onOpenTactics)
+                                .testTag("tactics_button")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(
+                                    Icons.Rounded.FlashOn,
+                                    contentDescription = null,
+                                    tint = if (tacticReady) BrightGold else Color.Gray,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Column {
+                                    Text("TACTICS", style = MaterialTheme.typography.labelSmall, color = ParchmentLight, maxLines = 1)
+                                    Text(
+                                        text = if (actor.preRollActionUsed) "USED" else if (actor.tacticalCharges > 0) "${actor.tacticalCharges} FREE" else "40–60G",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.sp,
+                                        color = if (tacticReady) BrightGold else ParchmentMid
+                                    )
+                                }
+                            }
+                        }
+
+                        CarvedWoodPanel(
+                            cornerRadius = 10.dp,
+                            borderColor = if (actor.statuses.isNotEmpty()) EmeraldGlow.copy(alpha = 0.8f) else CarvedBronze.copy(alpha = 0.7f),
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 5.dp),
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .clickable { onInspectPlayer(actor.id) }
+                                .testTag("active_gear_button")
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                                 Text(
-                                    text = when {
-                                        actor.inventory.isNotEmpty() -> actor.inventory.joinToString("·") { it.displayName.take(3) }
-                                        actor.statuses.isNotEmpty() -> actor.statuses.first().type.displayName
-                                        else -> "VIEW"
-                                    },
+                                    text = "GEAR ${actor.inventory.size}/3",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontSize = 9.sp,
-                                    color = ParchmentLight,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = BrightGold
                                 )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    actor.statuses.take(2).forEach { st ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(if (st.type.isBuff) EmeraldGlow else RubyHazard)
+                                        )
+                                    }
+                                    Text(
+                                        text = when {
+                                            actor.inventory.isNotEmpty() -> actor.inventory.joinToString("·") { it.displayName.take(3) }
+                                            actor.statuses.isNotEmpty() -> actor.statuses.first().type.displayName
+                                            else -> "VIEW"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.sp,
+                                        color = ParchmentLight,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
                 }
+
+                // 4. HANDHELD CARVED BOTTOM CONTROL DOCK
+                BottomDiceDock(
+                    actor = actor,
+                    die1 = gs.die1,
+                    die2 = gs.die2,
+                    lastRollTotal = gs.lastRollTotal,
+                    isRolling = uiState.isDiceRolling,
+                    isMoving = uiState.isAnimatingMove,
+                    canRoll = canHumanAct,
+                    onRollDice = onRollDice,
+                    onOpenParty = { actor?.let { onInspectPlayer(it.id) } ?: onOpenTactics() },
+                    onOpenLog = onOpenLog
+                )
             }
 
-            // 4. CARVED BOTTOM CONTROL DOCK (Party + WoodenDiceTray + ROLL DICE + Log)
-            BottomDiceDock(
-                actor = actor,
-                die1 = gs.die1,
-                die2 = gs.die2,
-                lastRollTotal = gs.lastRollTotal,
-                isRolling = uiState.isDiceRolling,
-                isMoving = uiState.isAnimatingMove,
-                canRoll = canHumanAct,
-                onRollDice = onRollDice,
-                onOpenParty = { actor?.let { onInspectPlayer(it.id) } ?: onOpenTactics() },
-                onOpenLog = onOpenLog
+            // 5. 8dp MAHOGANY SAFE DIVIDER (prevents mis-taps on the AdMob Banner below)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .background(Brush.verticalGradient(listOf(MahoganyDark, Color(0xFF1A0D07), MahoganyDark)))
+                    .border(width = 0.75.dp, color = CarvedBronze.copy(alpha = 0.55f))
             )
 
-            // 5. CLEAN 50dp ADMOB ADAPTIVE BANNER SAFE ZONE (Official Test Ad Unit)
+            // 6. CLEAN 50dp ADMOB ADAPTIVE BANNER SAFE ZONE (Official Test Ad Unit)
             AdaptiveBannerSlot(modifier = Modifier.fillMaxWidth())
         }
     }

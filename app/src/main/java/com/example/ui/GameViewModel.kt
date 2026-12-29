@@ -15,6 +15,7 @@ import com.example.domain.model.ExplorerType
 import com.example.domain.model.GameSpeed
 import com.example.domain.model.GameState
 import com.example.domain.model.LobbySeatConfig
+import com.example.domain.model.PlayMode
 import com.example.domain.model.StatusType
 import com.example.domain.model.TacticalActionType
 import com.example.domain.model.TileType
@@ -49,8 +50,10 @@ data class PawnHopAnim(
 data class MainUiState(
     val screen: AppScreen = AppScreen.TITLE,
     val selectedSiteId: String = ExpeditionSites.EMERALD_CANOPY.id,
+    val trialSiteId: String? = null,
     val seats: List<LobbySeatConfig> = defaultSeats(),
     val exactRollRequired: Boolean = false,
+    val playMode: PlayMode = PlayMode.TABLETOP_FLAT,
     val gameSpeed: GameSpeed = GameSpeed.NORMAL,
     val gameState: GameState = GameState(),
     val isDiceRolling: Boolean = false,
@@ -277,7 +280,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun selectOrUnlockSite(siteId: String) {
         val site = ExpeditionSites.byId(siteId)
         val progress = userProgress.value
-        if (siteId in progress.unlockedSiteIds) {
+        if (siteId in progress.unlockedSiteIds || siteId == _uiState.value.trialSiteId) {
             audio.playSfx("ui_tap")
             _uiState.update { it.copy(selectedSiteId = siteId) }
             audio.setScene(siteId, intense = false)
@@ -288,7 +291,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             if (unlocked) {
                 audio.playSfx("unlock_chime")
                 audio.haptic(strong = true)
-                _uiState.update { it.copy(selectedSiteId = siteId) }
+                _uiState.update {
+                    it.copy(
+                        selectedSiteId = siteId,
+                        trialSiteId = if (it.trialSiteId == siteId) null else it.trialSiteId
+                    )
+                }
                 audio.setScene(siteId, intense = false)
                 showToast("Unlocked ${site.name}!")
             } else {
@@ -297,6 +305,20 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Need $need more Gold to unlock ${site.name}.")
             }
         }
+    }
+
+    fun grantSiteTrial(siteId: String) {
+        val site = ExpeditionSites.byId(siteId)
+        audio.playSfx("unlock_chime")
+        audio.haptic(strong = true)
+        _uiState.update {
+            it.copy(
+                trialSiteId = siteId,
+                selectedSiteId = siteId
+            )
+        }
+        audio.setScene(siteId, intense = false)
+        showToast("1-Match Trial ready for ${site.name}!")
     }
 
     fun toggleExactRoll() {
@@ -317,6 +339,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         setGameSpeed(next)
     }
 
+    fun setPlayMode(mode: PlayMode) {
+        audio.playSfx("ui_tap")
+        _uiState.update { it.copy(playMode = mode) }
+    }
+
     fun updateAudioSettings(music: Boolean? = null, sfx: Boolean? = null, haptics: Boolean? = null) {
         viewModelScope.launch {
             repository.updateSettings(musicEnabled = music, sfxEnabled = sfx, hapticsEnabled = haptics)
@@ -328,7 +355,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         cancelActiveMatchJobs()
         cardMoveOriginByPlayer = emptyMap()
         val state = _uiState.value
-        val siteId = if (state.selectedSiteId in userProgress.value.unlockedSiteIds) {
+        val isTrialMatch = state.selectedSiteId == state.trialSiteId &&
+            state.selectedSiteId !in userProgress.value.unlockedSiteIds
+        val siteId = if (state.selectedSiteId in userProgress.value.unlockedSiteIds || isTrialMatch) {
             state.selectedSiteId
         } else {
             ExpeditionSites.EMERALD_CANOPY.id
@@ -345,6 +374,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 screen = AppScreen.GAME,
                 gameState = newGame,
+                selectedSiteId = if (isTrialMatch) ExpeditionSites.EMERALD_CANOPY.id else it.selectedSiteId,
+                trialSiteId = if (isTrialMatch) null else it.trialSiteId,
                 showPauseMenu = false,
                 showTacticsSheet = false,
                 showMatchHistoryDialog = false,
@@ -381,19 +412,24 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val gs = _uiState.value.gameState
         val tile = gs.boardTiles.getOrNull(tileIndex) ?: return
         audio.playSfx("ui_tap")
-        val typeLabel = when (tile.type) {
-            TileType.START -> "Base Camp"
-            TileType.TEMPLE -> "Heart of the Temple (Finish!)"
-            TileType.RED -> "Red Hazard"
-            TileType.GREEN -> "Green Boon"
-            TileType.BLUE -> "Blue Mystery"
-            TileType.CAMP -> "Supply Crate"
-        }
         val actor = gs.activePlayer
         val isMapmakerPeek = actor != null &&
             actor.explorer == ExplorerType.MAPMAKER &&
             !actor.isEliminated &&
             tileIndex in (actor.tileIndex + 1)..(actor.tileIndex + 3)
+        val isRevealed = gs.isTileRevealed(tileIndex) || isMapmakerPeek
+        val typeLabel = if (!isRevealed) {
+            "Unexplored Stone"
+        } else {
+            when (tile.type) {
+                TileType.START -> "Base Camp"
+                TileType.TEMPLE -> "Heart of the Temple (Finish!)"
+                TileType.RED -> "Red Hazard"
+                TileType.GREEN -> "Green Boon"
+                TileType.BLUE -> "Blue Mystery"
+                TileType.CAMP -> "Supply Crate"
+            }
+        }
         val eventHint = if (isMapmakerPeek && tile.assignedEventId.isNotEmpty()) {
             TileEventRegistry.byId(tile.assignedEventId)?.title?.let { " — $it" } ?: ""
         } else ""
@@ -676,7 +712,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Clear hop state and hold briefly on the landed tile before flipping the Event Card
+        // Clear hop state, mark final landed tile revealed immediately so the flip plays before the card, then hold briefly
+        val landedTileNow = _uiState.value.gameState.players.getOrNull(playerIdx)?.tileIndex ?: startTile
         _uiState.update {
             it.copy(
                 isAnimatingMove = false,
@@ -684,7 +721,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 hopBounceFraction = 0f,
                 pawnHopAnim = null,
                 trailTiles = emptyList(),
-                targetBeaconTile = null
+                targetBeaconTile = null,
+                gameState = it.gameState.copy(revealedTiles = it.gameState.revealedTiles + landedTileNow)
             )
         }
         delay(scaled(if (trapTriggered) 420L else 560L))
@@ -828,6 +866,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showExternalToast(message: String) {
         showToast(message)
+    }
+
+    fun reviveActivePlayer() {
+        val current = _uiState.value.gameState
+        val actor = current.activePlayer ?: return
+        val revived = GameEngine.revivePlayer(current, current.activePlayerIndex)
+        if (revived !== current) {
+            audio.playSfx("unlock_chime")
+            audio.haptic(strong = true)
+            _uiState.update { it.copy(gameState = revived) }
+            showToast("${actor.name} revived with 1 Heart & 2-turn Shield!")
+            scheduleVfxClear()
+        }
     }
 
     fun continueFromCard(fromBot: Boolean = false) {

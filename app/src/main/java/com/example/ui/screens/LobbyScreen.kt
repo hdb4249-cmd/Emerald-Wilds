@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MonetizationOn
+import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartToy
@@ -100,6 +101,7 @@ fun LobbyScreen(
     onRenameSeat: (Int, String) -> Unit,
     onAssignExplorerToSeat: (Int, ExplorerType) -> Unit,
     onSelectOrUnlockSite: (String) -> Unit,
+    onWatchAdSiteTrial: (String) -> Unit = {},
     onToggleExactRoll: () -> Unit,
     onSelectPlayMode: (PlayMode) -> Unit,
     onStartExpedition: () -> Unit
@@ -153,43 +155,42 @@ fun LobbyScreen(
                     .padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Play Mode Toggle: Tabletop Flat (Default) vs. Handheld
-                CarvedWoodPanel(
-                    cornerRadius = 14.dp,
-                    borderColor = BrightGold.copy(alpha = 0.72f),
-                    contentPadding = PaddingValues(8.dp)
+                // Play Mode Toggle: Tabletop Flat (default — 180° top & upright bottom dice stations) vs Handheld
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MahoganyDark.copy(alpha = 0.85f))
+                        .border(1.2.dp, CarvedBronze, RoundedCornerShape(12.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("PLAY MODE", style = MaterialTheme.typography.labelLarge, color = BrightGold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            PlayMode.entries.forEach { mode ->
-                                val selected = uiState.playMode == mode
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            if (selected) Brush.verticalGradient(listOf(Color(0xFF0E6238), Color(0xFF073B20)))
-                                            else Brush.verticalGradient(listOf(Color(0xFF3E2417), MahoganyDark))
-                                        )
-                                        .border(
-                                            width = if (selected) 2.dp else 1.dp,
-                                            color = if (selected) BrightGold else CarvedBronze.copy(alpha = 0.6f),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .clickable { onSelectPlayMode(mode) }
-                                        .testTag("play_mode_${mode.name.lowercase()}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = mode.label.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (selected) Color(0xFFFFF4C7) else ParchmentMid,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
+                    PlayMode.entries.forEach { mode ->
+                        val selected = uiState.playMode == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (selected) EmeraldGlow.copy(alpha = 0.24f) else Color.Transparent
+                                )
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) EmeraldGlow else CarvedBronze.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(9.dp)
+                                )
+                                .clickable { onSelectPlayMode(mode) }
+                                .testTag("play_mode_${mode.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (mode == PlayMode.TABLETOP_FLAT) "TABLETOP (FLAT)" else "HANDHELD",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) BrightGold else ParchmentMid,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -281,14 +282,65 @@ fun LobbyScreen(
                 ) {
                     ExpeditionSites.ALL.forEach { site ->
                         val isUnlocked = site.id in progress.unlockedSiteIds
+                        val isTrialActive = site.id == uiState.trialSiteId
                         val isSelected = uiState.selectedSiteId == site.id
                         SiteCard(
                             site = site,
                             isUnlocked = isUnlocked,
+                            isTrialActive = isTrialActive,
                             isSelected = isSelected,
                             canAfford = progress.bankedGold >= site.unlockCost,
                             onClick = { onSelectOrUnlockSite(site.id) }
                         )
+                    }
+                }
+
+                // 1-Match Site Trial (Rewarded Ad) strip for locked sites
+                val lockedSites = ExpeditionSites.ALL.filter { it.id !in progress.unlockedSiteIds }
+                if (lockedSites.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        lockedSites.forEach { site ->
+                            val trialReady = site.id == uiState.trialSiteId
+                            Row(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (trialReady) EmeraldGlow.copy(alpha = 0.24f)
+                                        else MahoganyDark.copy(alpha = 0.90f)
+                                    )
+                                    .border(
+                                        width = 1.2.dp,
+                                        color = if (trialReady) EmeraldGlow else BrightGold.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable(enabled = !trialReady) { onWatchAdSiteTrial(site.id) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("trial_ad_${site.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OndemandVideo,
+                                    contentDescription = "Watch ad for trial",
+                                    tint = if (trialReady) EmeraldGlow else BrightGold,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (trialReady) "${site.shortName}: TRIAL READY" else "TRY ${site.shortName.uppercase()} (AD)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (trialReady) EmeraldGlow else BrightGold,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -609,6 +661,7 @@ private fun RenameSeatDialog(
 private fun SiteCard(
     site: ExpeditionSite,
     isUnlocked: Boolean,
+    isTrialActive: Boolean = false,
     isSelected: Boolean,
     canAfford: Boolean,
     onClick: () -> Unit
@@ -624,7 +677,7 @@ private fun SiteCard(
             .clip(shape)
             .border(
                 width = if (isSelected) 2.5.dp else 1.5.dp,
-                color = if (isSelected) BrightGold else if (isUnlocked) site.templeGlow else CarvedBronze,
+                color = if (isSelected) BrightGold else if (isUnlocked || isTrialActive) site.templeGlow else CarvedBronze,
                 shape = shape
             )
             .clickable(onClick = onClick)
@@ -659,16 +712,34 @@ private fun SiteCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (isSelected) BrightGold else Color.Black.copy(alpha = 0.65f))
+                        .background(
+                            when {
+                                isSelected -> BrightGold
+                                isTrialActive -> EmeraldGlow.copy(alpha = 0.26f)
+                                else -> Color.Black.copy(alpha = 0.65f)
+                            }
+                        )
                         .padding(horizontal = 5.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = if (isSelected) "SELECTED" else if (isUnlocked) "OPEN" else "${site.unlockCost}G",
+                        text = when {
+                            isSelected && isTrialActive -> "TRIAL"
+                            isSelected -> "SELECTED"
+                            isTrialActive -> "TRIAL"
+                            isUnlocked -> "OPEN"
+                            else -> "${site.unlockCost}G"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) MahoganyDark else if (isUnlocked) site.templeGlow else if (canAfford) BrightGold else Color(0xFFFFB2B2)
+                        color = when {
+                            isSelected -> MahoganyDark
+                            isTrialActive -> EmeraldGlow
+                            isUnlocked -> site.templeGlow
+                            canAfford -> BrightGold
+                            else -> Color(0xFFFFB2B2)
+                        }
                     )
                 }
-                if (!isUnlocked) {
+                if (!isUnlocked && !isTrialActive) {
                     Icon(Icons.Rounded.Lock, contentDescription = "Locked", tint = BrightGold, modifier = Modifier.size(16.dp))
                 }
             }

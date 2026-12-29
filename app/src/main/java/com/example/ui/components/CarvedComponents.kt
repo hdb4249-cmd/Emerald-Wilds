@@ -113,6 +113,15 @@ fun tileMedallionRes(type: TileType): Int = when (type) {
 }
 
 /**
+ * Returns one of 3 weathered mossy carved rune-stone mystery slab PNGs for unrevealed tiles.
+ */
+fun mysteryStoneTileRes(tileIndex: Int): Int = when (tileIndex.mod(3)) {
+    0 -> R.drawable.tile_mystery_stone_1
+    1 -> R.drawable.tile_mystery_stone_2
+    else -> R.drawable.tile_mystery_stone_3
+}
+
+/**
  * Returns the seamless vertical zone map slice (0=Canopy/Camp .. 3=Inner Temple Ascent).
  */
 fun canopyZoneSliceRes(zoneIndex: Int): Int = when (zoneIndex.coerceIn(0, 3)) {
@@ -120,6 +129,26 @@ fun canopyZoneSliceRes(zoneIndex: Int): Int = when (zoneIndex.coerceIn(0, 3)) {
     1 -> R.drawable.map_canopy_zone_2
     2 -> R.drawable.map_canopy_zone_3
     else -> R.drawable.map_canopy_zone_4
+}
+
+/**
+ * 12 completely UNIQUE, upright, non-inverted painted jungle scenes spanning
+ * the entire 101-tile expedition from Tile #100 (index 0, Emerald Temple Summit)
+ * down to Tile #0 (index 11, Base Camp).
+ */
+fun canopyTrailSegmentRes(segmentIndex: Int): Int = when (segmentIndex.coerceIn(0, 11)) {
+    0 -> R.drawable.map_canopy_zone_4   // Temple Summit (#92..#100)
+    1 -> R.drawable.map_canopy_seg_11   // Glowing Jade Monolith Ascent
+    2 -> R.drawable.map_canopy_seg_10   // Moss-Draped Obelisk Terrace
+    3 -> R.drawable.map_canopy_seg_09   // Serpent Sanctuary Courtyard
+    4 -> R.drawable.map_canopy_zone_3   // Ancient Totem Ruins
+    5 -> R.drawable.map_canopy_seg_07   // Cliffside Grotto Stair
+    6 -> R.drawable.map_canopy_seg_06   // Turquoise Canyon Rapids
+    7 -> R.drawable.map_canopy_zone_2   // Rope Bridge & Waterfalls
+    8 -> R.drawable.map_canopy_seg_04   // Misty Canyon Ridge Lanterns
+    9 -> R.drawable.map_canopy_seg_03   // Colossal Banyan Root Arch
+    10 -> R.drawable.map_canopy_seg_02  // Sunlit Emerald Fern Clearing
+    else -> R.drawable.map_canopy_zone_1 // Base Camp & Outer Canopy (#0..#8)
 }
 
 /**
