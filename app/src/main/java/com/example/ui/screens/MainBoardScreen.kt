@@ -80,10 +80,12 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ads.AdaptiveBannerSlot
 import com.example.domain.model.ExpeditionSites
+import com.example.domain.model.ExplorerType
 import com.example.domain.model.GameSpeed
 import com.example.domain.model.GlobalWeather
 import com.example.domain.model.PlayerState
 import com.example.domain.model.StatusType
+import com.example.domain.model.TileType
 import com.example.domain.model.TurnPhase
 import com.example.engine.BoardGenerator
 import com.example.ui.MainUiState
@@ -128,7 +130,8 @@ fun MainBoardScreen(
     onOpenMenu: () -> Unit,
     onOpenLog: () -> Unit,
     onCycleSpeed: () -> Unit = {},
-    onInspectPlayer: (Int) -> Unit = {}
+    onInspectPlayer: (Int) -> Unit = {},
+    onPeekTile: (Int) -> Unit = {}
 ) {
     val gs = uiState.gameState
     val site = ExpeditionSites.byId(gs.siteId)
@@ -189,10 +192,11 @@ fun MainBoardScreen(
                     pawnTileOverrides = uiState.pawnTileOverrides,
                     trailTiles = uiState.trailTiles,
                     targetBeaconTile = uiState.targetBeaconTile,
+                    onTileClick = onPeekTile,
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Top Overlay Column: Floating Info Pill + Speed Chip + Live Status Banner Ticker
+                // Top Overlay Column: Floating Info Pill + Speed Chip + Live Status Banner Ticker + Active Modifier Alert
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -234,7 +238,7 @@ fun MainBoardScreen(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "RD ${gs.roundNumber} • ${actor?.let { it.tileIndex } ?: 0}/${BoardGenerator.TOTAL_TILES}",
+                                text = "RD ${gs.roundNumber} • ${actor?.tileIndex ?: 0}/${BoardGenerator.TOTAL_TILES}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = BrightGold,
                                 fontWeight = FontWeight.Bold,
@@ -325,6 +329,84 @@ fun MainBoardScreen(
                             }
                         }
                     }
+
+                    // Active Pre-Roll Status Modifier Warning Pill (so Rooted / Slowed / Confused are unmistakable!)
+                    if (actor != null && gs.turnPhase == TurnPhase.PRE_ROLL) {
+                        val modifierAlert = when {
+                            actor.hasStatus(StatusType.ROOTED) -> "ROOTED — Next roll skipped" to RubyHazard
+                            actor.hasStatus(StatusType.CONFUSED) -> "CONFUSED — Next roll moves backward" to RubyHazard
+                            actor.hasStatus(StatusType.SLOWED) -> "SLOWED — Rolling 1 die" to RubyHazard
+                            actor.hasStatus(StatusType.CAPPED_FOUR) -> "CAPPED — Roll max 4" to RubyHazard
+                            actor.hasStatus(StatusType.PHANTOM_DICE) -> "PHANTOM DICE — Match 2 of 3 for +6" to SapphireWild
+                            actor.hasStatus(StatusType.TWIN_PATHS) -> "TWIN PATHS — Next Red flips to +4 & +60G" to EmeraldGlow
+                            actor.hasStatus(StatusType.DOUBLE_ROLL) -> "LUCKY ROLL — Rolls twice & keeps higher" to EmeraldGlow
+                            actor.hasStatus(StatusType.SWIFT) -> "SWIFT — +2 bonus to roll" to EmeraldGlow
+                            actor.hasStatus(StatusType.HEXED) -> "HEXED — Next Green acts as Red" to RubyHazard
+                            else -> null
+                        }
+                        if (modifierAlert != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(modifierAlert.second.copy(alpha = 0.22f))
+                                    .border(1.dp, modifierAlert.second, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = modifierAlert.first,
+                                    fontSize = 9.sp,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Mapmaker Passive ("Surveyor"): Live 3-Tile-Ahead Preview Pill
+                if (actor != null && actor.explorer == ExplorerType.MAPMAKER && !actor.isEliminated && gs.boardTiles.isNotEmpty()) {
+                    val ahead = (1..3).mapNotNull { offset -> gs.boardTiles.getOrNull(actor.tileIndex + offset) }
+                    if (ahead.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 10.dp, bottom = 12.dp)
+                                .shadow(6.dp, RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MahoganyDark.copy(alpha = 0.90f))
+                                .border(1.2.dp, actor.explorer.accentColor, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text("AHEAD:", fontSize = 8.sp, color = BrightGold, fontWeight = FontWeight.ExtraBold)
+                            ahead.forEach { t ->
+                                val c = when (t.type) {
+                                    TileType.RED -> RubyHazard
+                                    TileType.GREEN -> EmeraldGlow
+                                    TileType.BLUE -> SapphireWild
+                                    else -> BrightGold
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(c.copy(alpha = 0.24f))
+                                        .border(1.dp, c, RoundedCornerShape(6.dp))
+                                        .clickable { onPeekTile(t.index) }
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "#${t.index}",
+                                        fontSize = 8.sp,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Kinetic Full-Screen VFX Burst Layer
@@ -340,7 +422,7 @@ fun MainBoardScreen(
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 74.dp)
+                        .padding(top = 96.dp)
                 ) {
                     gs.activeVfx?.let { vfx ->
                         Box(

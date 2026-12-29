@@ -37,11 +37,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.HeartBroken
-import androidx.compose.material.icons.rounded.MonetizationOn
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Warning
@@ -80,8 +79,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.local.MatchRecordEntity
 import com.example.data.repository.UserProgress
 import com.example.domain.model.ExpeditionSite
+import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.GameSpeed
 import com.example.domain.model.GameState
 import com.example.domain.model.PendingCardState
@@ -658,7 +659,16 @@ fun TacticsActionDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("TARGET TILE: #$targetTile", style = MaterialTheme.typography.labelMedium, color = BrightGold)
+                        val hasExistingTrap = gameState.traps.any { it.tileIndex == targetTile }
+                        val hasExistingObs = gameState.obstructions.any { it.tileIndex == targetTile }
+                        Column {
+                            Text("TARGET TILE: #$targetTile", style = MaterialTheme.typography.labelMedium, color = BrightGold)
+                            if (selectedAction == TacticalActionType.SET_TRAP && hasExistingTrap) {
+                                Text("Already trapped (will replace)", fontSize = 10.sp, color = Color(0xFFFFB74D))
+                            } else if (selectedAction == TacticalActionType.OBSTRUCT && hasExistingObs) {
+                                Text("Already blocked (will refresh)", fontSize = 10.sp, color = Color(0xFFFFB74D))
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CarvedWoodPanel(
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -1054,6 +1064,75 @@ fun MatchLogDialog(
                                 Icon(Icons.Rounded.Security, contentDescription = null, tint = AntiqueGold, modifier = Modifier.size(14.dp).padding(top = 2.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(line, style = MaterialTheme.typography.bodySmall, color = ParchmentLight)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MatchHistoryDialog(
+    matches: List<MatchRecordEntity>,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        CarvedWoodPanel(cornerRadius = 20.dp, borderColor = BrightGold, modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.History, contentDescription = null, tint = BrightGold, modifier = Modifier.size(20.dp))
+                        Text("EXPEDITION HISTORY", style = MaterialTheme.typography.titleLarge, color = BrightGold)
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_close), tint = ParchmentLight)
+                    }
+                }
+                if (matches.isEmpty()) {
+                    Text(
+                        text = "No completed expeditions yet. Finish a match to record your victory here!",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ParchmentMid
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(matches) { rec ->
+                            val site = ExpeditionSites.byId(rec.siteId)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black.copy(alpha = 0.28f))
+                                    .border(1.dp, site.templeGlow.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${rec.winnerName} Won • ${site.shortName}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = BrightGold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${rec.playerCount}P • ${rec.rounds} rds • ${rec.combosTriggered} combos • ${rec.trapsSprung} traps",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ParchmentMid
+                                    )
+                                }
+                                Text(
+                                    text = "+${rec.goldEarned}G",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = EmeraldGlow
+                                )
                             }
                         }
                     }

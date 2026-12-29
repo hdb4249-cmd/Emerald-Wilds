@@ -45,7 +45,8 @@ enum class StatusType(val displayName: String, val isBuff: Boolean) {
 
 data class StatusEffect(
     val type: StatusType,
-    val turnsRemaining: Int
+    val turnsRemaining: Int,
+    val skipNextTick: Boolean = false
 )
 
 enum class GlobalWeather(val displayName: String, val effectSummary: String) {

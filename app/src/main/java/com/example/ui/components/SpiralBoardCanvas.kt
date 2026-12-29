@@ -109,7 +109,8 @@ fun VerticalTrailBoard(
     pawnHopAnim: PawnHopAnim? = null,
     pawnTileOverrides: Map<Int, Int> = emptyMap(),
     trailTiles: List<Int> = emptyList(),
-    targetBeaconTile: Int? = null
+    targetBeaconTile: Int? = null,
+    onTileClick: ((Int) -> Unit)? = null
 ) {
     val tiles = gameState.boardTiles
     if (tiles.isEmpty()) return
@@ -440,7 +441,8 @@ fun VerticalTrailBoard(
                                 (cy - drawSizePx / 2f).roundToInt()
                             )
                         }
-                        .size(drawSizeDp),
+                        .size(drawSizeDp)
+                        .clickable(enabled = onTileClick != null) { onTileClick?.invoke(tile.index) },
                     contentAlignment = Alignment.Center
                 ) {
                     // Pulsing selection halo on active tile, destination beacon, or Temple finish
@@ -818,7 +820,18 @@ fun VerticalTrailBoard(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 9. Re-Center Camera FAB Pill when user manually scrolls/zooms away
+        // 9. Compact Vertical Race Progress Minimap Rail (shows all alive/eliminated positions from #0 to #100)
+        RaceProgressRail(
+            players = gameState.players,
+            activePlayerId = activePlayer?.id,
+            pawnTileOverrides = pawnTileOverrides,
+            accentColor = roadGlowColor,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 6.dp, top = 74.dp, bottom = 58.dp)
+        )
+
+        // 10. Re-Center Camera FAB Pill when user manually scrolls/zooms away
         AnimatedVisibility(
             visible = isManualPanning,
             enter = fadeIn(),
@@ -853,6 +866,91 @@ fun VerticalTrailBoard(
                     style = MaterialTheme.typography.labelSmall,
                     color = BrightGold,
                     fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RaceProgressRail(
+    players: List<com.example.domain.model.PlayerState>,
+    activePlayerId: Int?,
+    pawnTileOverrides: Map<Int, Int>,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    if (players.isEmpty()) return
+    Box(
+        modifier = modifier
+            .size(width = 18.dp, height = 186.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(MahoganyDark.copy(alpha = 0.72f))
+            .border(1.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val topY = 4f
+            val botY = size.height - 4f
+            val span = (botY - topY).coerceAtLeast(1f)
+
+            // Vertical track line
+            drawLine(
+                color = Color.White.copy(alpha = 0.25f),
+                start = Offset(cx, topY),
+                end = Offset(cx, botY),
+                strokeWidth = 2.5f,
+                cap = StrokeCap.Round
+            )
+            // Zone divider ticks (#25, #50, #75)
+            listOf(0.25f, 0.50f, 0.75f).forEach { frac ->
+                val y = botY - frac * span
+                drawLine(
+                    color = accentColor.copy(alpha = 0.5f),
+                    start = Offset(cx - 4f, y),
+                    end = Offset(cx + 4f, y),
+                    strokeWidth = 1.5f
+                )
+            }
+            // Temple summit star dot (#100)
+            drawCircle(
+                color = BrightGold,
+                radius = 5.5f,
+                center = Offset(cx, topY)
+            )
+            // Base Camp dot (#0)
+            drawCircle(
+                color = Color(0xFFB5A48A),
+                radius = 3.5f,
+                center = Offset(cx, botY)
+            )
+            // Player markers (non-active first, active drawn last on top with glow ring)
+            val ordered = players.sortedBy { if (it.id == activePlayerId) 1 else 0 }
+            ordered.forEach { p ->
+                val tileIdx = (pawnTileOverrides[p.id] ?: p.tileIndex).coerceIn(0, BoardGenerator.TOTAL_TILES)
+                val frac = tileIdx.toFloat() / BoardGenerator.TOTAL_TILES.toFloat()
+                val y = botY - frac * span
+                val isActive = p.id == activePlayerId && !p.isEliminated
+                val dotColor = if (p.isEliminated) Color(0x88D93B3B) else p.explorer.accentColor
+                if (isActive) {
+                    drawCircle(
+                        color = BrightGold,
+                        radius = 7.5f,
+                        center = Offset(cx, y)
+                    )
+                }
+                drawCircle(
+                    color = dotColor,
+                    radius = if (isActive) 5.5f else 4.2f,
+                    center = Offset(cx, y)
+                )
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.75f),
+                    radius = if (isActive) 5.5f else 4.2f,
+                    center = Offset(cx, y),
+                    style = Stroke(width = 1f)
                 )
             }
         }

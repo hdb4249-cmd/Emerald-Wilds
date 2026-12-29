@@ -153,7 +153,7 @@ fun VictoryScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("STANDINGS • ${gameState.roundNumber} ROUNDS", style = MaterialTheme.typography.titleSmall, color = BrightGold)
+                        Text("${site.name.uppercase()} • ${gameState.roundNumber} ROUNDS", style = MaterialTheme.typography.titleSmall, color = BrightGold)
                         ranked.forEachIndexed { idx, player ->
                             Row(
                                 modifier = Modifier
@@ -202,11 +202,14 @@ fun VictoryScreen(
                     }
                 }
 
-                // Match Awards
+                // Match Awards (only crown leaders when value > 0)
+                val comboVal = comboChamp?.stats?.combosTriggered ?: 0
+                val trapVal = (trapChamp?.stats?.trapsSprung ?: 0) + (trapChamp?.stats?.backstabsLanded ?: 0)
+                val helpVal = helpChamp?.stats?.rivalsHelped ?: 0
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    AwardChip("Combo King", comboChamp?.name ?: "-", "${comboChamp?.stats?.combosTriggered ?: 0}", Modifier.weight(1f))
-                    AwardChip("Trickster", trapChamp?.name ?: "-", "${(trapChamp?.stats?.trapsSprung ?: 0) + (trapChamp?.stats?.backstabsLanded ?: 0)}", Modifier.weight(1f))
-                    AwardChip("Ally", helpChamp?.name ?: "-", "${helpChamp?.stats?.rivalsHelped ?: 0}", Modifier.weight(1f))
+                    AwardChip("Combo King", if (comboVal > 0) comboChamp?.name ?: "—" else "—", "$comboVal", Modifier.weight(1f))
+                    AwardChip("Trickster", if (trapVal > 0) trapChamp?.name ?: "—" else "—", "$trapVal", Modifier.weight(1f))
+                    AwardChip("Ally", if (helpVal > 0) helpChamp?.name ?: "—" else "—", "$helpVal", Modifier.weight(1f))
                 }
             }
 

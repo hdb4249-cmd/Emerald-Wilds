@@ -66,6 +66,12 @@ object GameEngine {
             )
         }
 
+        val firstPlayer = players.first()
+        val openingBanner = if (firstPlayer.isBot) {
+            "${site.name} • ${firstPlayer.name}'s turn — thinking..."
+        } else {
+            "${site.name} • ${firstPlayer.name}'s turn — Tap ROLL DICE!"
+        }
         return GameState(
             siteId = site.id,
             exactRollRequired = exactRollRequired,
@@ -74,8 +80,8 @@ object GameEngine {
             turnPhase = TurnPhase.PRE_ROLL,
             players = players,
             boardTiles = tiles,
-            statusBanner = "${site.name} • ${players.first().name}'s turn — Tap ROLL DICE!",
-            recentLog = listOf("Expedition launched at ${site.name} (${site.twistBadge}) — 100 unique tiles.")
+            statusBanner = openingBanner,
+            recentLog = listOf("Expedition launched at ${site.name} (${site.twistBadge}) — 100-tile trail (99 unique cards).")
         )
     }
 
@@ -100,25 +106,30 @@ object GameEngine {
             val p1 = random.nextInt(1, 7)
             val p2 = random.nextInt(1, 7)
             val p3 = random.nextInt(1, 7)
-            val matched = (p1 == p2 || p2 == p3 || p1 == p3)
+            val (shown1, shown2, matched) = when {
+                p1 == p2 -> Triple(p1, p2, true)
+                p1 == p3 -> Triple(p1, p3, true)
+                p2 == p3 -> Triple(p2, p3, true)
+                else -> Triple(p1, p2, false)
+            }
             return DiceRollOutcome(
-                die1 = p1,
-                die2 = p2,
+                die1 = shown1,
+                die2 = shown2,
                 totalMove = if (matched) 6 else -2,
                 wasDoubles = matched,
-                note = if (matched) "Phantom match! +6 tiles!" else "Phantom miss! -2 tiles"
+                note = if (matched) "Phantom [$p1,$p2,$p3] match! +6 tiles!" else "Phantom [$p1,$p2,$p3] miss! -2 tiles"
             )
         }
 
         var move = d1 + d2
         if (player.hasStatus(StatusType.CAPPED_FOUR) && move > 4) {
             move = 4
-            note = "Shattered Compass cap (4)"
+            note = (if (note.isEmpty()) "" else "$note · ") + "Shattered Compass cap (4)"
         }
         val wasDoubles = d2 > 0 && d1 == d2
         if (wasDoubles && player.explorer == ExplorerType.SAFARI_SCOUT) {
             move += 1
-            note = "Scout doubles +1!"
+            note = (if (note.isEmpty()) "" else "$note · ") + "Scout doubles +1!"
         }
         if (player.hasStatus(StatusType.SWIFT)) {
             move += 2
@@ -364,7 +375,7 @@ object GameEngine {
             }
             ExplorerType.SHADOW_TRACKER -> {
                 updatedActor = actor.copy(
-                    statuses = addOrRefreshStatus(actor.statuses, StatusType.SHIELDED, 2),
+                    statuses = addOrRefreshStatus(actor.statuses, StatusType.SHIELDED, 2, skipNextTick = true),
                     activeCooldown = actor.explorer.activeCooldownTurns
                 )
                 msg = "${actor.name} used Smoke Vanish! (Shielded vs hazards & traps)"
@@ -455,7 +466,7 @@ object GameEngine {
                         val lost = minOf(updatedPlayer.gold, 25)
                         updatedPlayer = updatedPlayer.copy(
                             gold = updatedPlayer.gold - lost,
-                            statuses = addOrRefreshStatus(updatedPlayer.statuses, StatusType.SLOWED, 1)
+                            statuses = addOrRefreshStatus(updatedPlayer.statuses, StatusType.SLOWED, 1, skipNextTick = true)
                         )
                         if (ownerIdx >= 0 && !players[ownerIdx].isEliminated) {
                             players[ownerIdx] = players[ownerIdx].copy(gold = players[ownerIdx].gold + lost)
@@ -471,7 +482,7 @@ object GameEngine {
         if (hitObs != null && updatedPlayer.hearts > 0) {
             obs.remove(hitObs)
             updatedPlayer = updatedPlayer.copy(
-                statuses = addOrRefreshStatus(updatedPlayer.statuses, StatusType.SLOWED, 1)
+                statuses = addOrRefreshStatus(updatedPlayer.statuses, StatusType.SLOWED, 1, skipNextTick = true)
             )
             notes += "Blocked by ${hitObs.label}! Slowed next turn."
             if (vfx == null) {
@@ -851,7 +862,7 @@ object GameEngine {
                 "B13" -> if (choiceId == "sun") {
                     weather = GlobalWeather.SUNLIT; weatherRounds = 2
                     val g = scaleGoldForPlayer(p, 30, site)
-                    p = p.copy(gold = p.gold + g, statuses = addOrRefreshStatus(p.statuses, StatusType.SHIELDED, 2))
+                    p = p.copy(gold = p.gold + g, statuses = addOrRefreshStatus(p.statuses, StatusType.SHIELDED, 2, skipNextTick = true))
                     notes += "Summoned Sunlit! (+Shield & +${g}G)"
                 } else {
                     weather = GlobalWeather.MONSOON; weatherRounds = 2
@@ -878,7 +889,7 @@ object GameEngine {
                         p.copy(gold = p.gold + g)
                     } else {
                         notes += "Claimed +${g}G, accepted Hexed!"
-                        p.copy(gold = p.gold + g, statuses = addOrRefreshStatus(p.statuses, StatusType.HEXED, 3))
+                        p.copy(gold = p.gold + g, statuses = addOrRefreshStatus(p.statuses, StatusType.HEXED, 3, skipNextTick = true))
                     }
                 } else {
                     p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 1, state.exactRollRequired))
@@ -916,8 +927,11 @@ object GameEngine {
                     p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired))
                     notes += if (delta >= 0) "Moved +$delta tiles." else "Pushed back ${abs(delta)} tiles."
                     if (event.secondaryMagnitude > 0) {
-                        if (event.id == "G19") p = p.copy(tacticalCharges = (p.tacticalCharges + 1).coerceAtMost(2))
-                        else {
+                        if (event.id == "G19") {
+                            val beforeCharges = p.tacticalCharges
+                            p = p.copy(tacticalCharges = (p.tacticalCharges + 1).coerceAtMost(2))
+                            notes += if (p.tacticalCharges > beforeCharges) "+1 Tactical Charge!" else "Charges already maxed (2/2)."
+                        } else {
                             val g = scaleGoldForPlayer(p, event.secondaryMagnitude * doubleMult, site)
                             p = p.copy(gold = p.gold + g); notes += "+${g}G."
                         }
@@ -927,10 +941,15 @@ object GameEngine {
                     }
                     if (event.id == "G24" || event.id == "G25") {
                         p = p.copy(statuses = p.statuses.filter { it.type.isBuff })
-                        if (event.id == "G25") p = p.copy(hearts = (p.hearts + 1).coerceAtMost(p.maxHearts))
+                        if (event.id == "G25") {
+                            p = p.copy(hearts = (p.hearts + 1).coerceAtMost(p.maxHearts))
+                            notes += "+1 Heart & debuffs cleared!"
+                        } else {
+                            notes += "Debuffs cleared!"
+                        }
                     }
                     event.statusApplied?.let {
-                        p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns))
+                        p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns, skipNextTick = true))
                         notes += "Gained ${it.displayName}!"
                     }
                     event.weatherApplied?.let { weather = it; weatherRounds = 2; notes += "Weather: ${it.displayName}!" }
@@ -944,7 +963,7 @@ object GameEngine {
                         notes += "+${event.secondaryMagnitude} Heart."
                     }
                     event.statusApplied?.let {
-                        p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns))
+                        p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns, skipNextTick = true))
                         notes += "${it.displayName}!"
                     }
                     event.weatherApplied?.let { weather = it; weatherRounds = 2; notes += "Weather: ${it.displayName}!" }
@@ -967,7 +986,7 @@ object GameEngine {
                                 }
                             }
                             event.statusApplied?.let {
-                                p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns))
+                                p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns, skipNextTick = true))
                                 notes += "${it.displayName}!"
                             }
                             event.weatherApplied?.let {
@@ -982,7 +1001,7 @@ object GameEngine {
                         )
                         notes += "+${event.magnitude} Heart & cured Poison."
                         event.statusApplied?.let {
-                            p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns))
+                            p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns, skipNextTick = true))
                             notes += "Gained ${it.displayName}!"
                         }
                     }
@@ -1006,7 +1025,7 @@ object GameEngine {
                 }
                 EventEffectType.ADD_STATUS -> {
                     event.statusApplied?.let {
-                        p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns))
+                        p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, event.statusTurns, skipNextTick = true))
                         notes += "Gained ${it.displayName}."
                     }
                 }
@@ -1096,7 +1115,11 @@ object GameEngine {
                 EventEffectType.TELEPORT_RANDOM -> {
                     val delta = random.nextInt(event.secondaryMagnitude, event.magnitude + 1)
                     p = p.copy(tileIndex = computeTargetTile(p.tileIndex, delta, state.exactRollRequired))
-                    notes += if (delta >= 0) "Portal jumped +$delta tiles!" else "Portal dropped $delta tiles!"
+                    notes += when {
+                        delta > 0 -> "Portal jumped +$delta tiles!"
+                        delta < 0 -> "Portal dropped $delta tiles!"
+                        else -> "Portal shimmered — stayed on Tile #${p.tileIndex}."
+                    }
                 }
                 EventEffectType.DUEL -> {
                     val rivalIdx = aliveOtherIndices(players, pIdx).minByOrNull { abs(players[it].tileIndex - p.tileIndex) }
@@ -1222,15 +1245,15 @@ object GameEngine {
                     when (random.nextInt(4)) {
                         0 -> { p = p.copy(hearts = (p.hearts + 2).coerceAtMost(p.maxHearts)); notes += "Potion healed +2 Hearts!" }
                         1 -> { p = p.copy(tileIndex = computeTargetTile(p.tileIndex, 5, state.exactRollRequired)); notes += "Potion zoomed +5 tiles!" }
-                        2 -> { p = p.copy(statuses = addOrRefreshStatus(p.statuses, StatusType.POISONED, 2)); notes += "Potion was toxic (Poisoned)!" }
-                        else -> { p = p.copy(statuses = addOrRefreshStatus(p.statuses, StatusType.CONFUSED, 1)); notes += "Potion spun your head (Confused)!" }
+                        2 -> { p = p.copy(statuses = addOrRefreshStatus(p.statuses, StatusType.POISONED, 2, skipNextTick = true)); notes += "Potion was toxic (Poisoned)!" }
+                        else -> { p = p.copy(statuses = addOrRefreshStatus(p.statuses, StatusType.CONFUSED, 1, skipNextTick = true)); notes += "Potion spun your head (Confused)!" }
                     }
                 }
                 EventEffectType.SITE_PUNISHMENT -> {
                     if (event.id == "S_VC_R") p = p.copy(hearts = (p.hearts - 1).coerceAtLeast(0))
                     else p = p.copy(tileIndex = computeTargetTile(p.tileIndex, event.magnitude, state.exactRollRequired))
                     p = p.copy(gold = (p.gold + event.secondaryMagnitude).coerceAtLeast(0))
-                    event.statusApplied?.let { p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, 2)) }
+                    event.statusApplied?.let { p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, 2, skipNextTick = true)) }
                     notes += "${site.sitePunishmentTitle}: ${event.description}"
                 }
                 EventEffectType.SITE_REWARD -> {
@@ -1243,7 +1266,7 @@ object GameEngine {
                     if (event.id == "S_MS_G") {
                         p = p.copy(hearts = (p.hearts + 1).coerceAtMost(p.maxHearts), statuses = p.statuses.filter { it.type.isBuff })
                     }
-                    event.statusApplied?.let { p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, 2)) }
+                    event.statusApplied?.let { p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, 2, skipNextTick = true)) }
                     notes += "${site.siteRewardTitle}! +$g Gold & +${event.magnitude} tiles."
                 }
                 EventEffectType.SWAP_LEADER -> {
@@ -1259,17 +1282,21 @@ object GameEngine {
             }
         }
 
-        // Apply subtle site-specific modifiers on top of standard events
+        // Apply subtle site-specific modifiers on top of standard events (with visible notes!)
         if (!blockedHazard && event.color == TileType.RED) {
             if (site.id == ExpeditionSites.VOLCANIC_CAVERN.id) {
                 p = p.copy(gold = (p.gold - 20).coerceAtLeast(0))
+                notes += "(Magma -20G)"
             } else if (site.id == ExpeditionSites.SUNKEN_RUINS.id && ("WATER" in event.tags || "RUINS" in event.tags)) {
                 p = p.copy(tileIndex = (p.tileIndex - 1).coerceAtLeast(0))
+                notes += "(Undertow -1 tile)"
             } else if (site.id == ExpeditionSites.MYSTIC_SWAMP.id && "POISON" in event.tags) {
                 p = p.copy(gold = (p.gold - 15).coerceAtLeast(0))
+                notes += "(Miasma -15G)"
             }
         } else if (event.color == TileType.GREEN && site.id == ExpeditionSites.SUNKEN_RUINS.id) {
             p = p.copy(gold = p.gold + 20)
+            notes += "(Ruins +20G)"
         }
 
         // Apply triggered Combo bonuses
@@ -1278,7 +1305,7 @@ object GameEngine {
             if (combo.bonusGold > 0) p = p.copy(gold = p.gold + combo.bonusGold)
             if (combo.bonusHearts > 0) p = p.copy(hearts = (p.hearts + combo.bonusHearts).coerceAtMost(p.maxHearts))
             if (combo.clearPoison) p = p.copy(statuses = p.statuses.filterNot { it.type == StatusType.POISONED })
-            combo.addStatus?.let { p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, 2)) }
+            combo.addStatus?.let { p = p.copy(statuses = addOrRefreshStatus(p.statuses, it, 2, skipNextTick = true)) }
             combo.addItem?.let { item ->
                 if (p.inventory.size < 3 && !p.hasItem(item)) p = p.copy(inventory = p.inventory + item)
             }
@@ -1296,6 +1323,7 @@ object GameEngine {
             }
             if (site.id == ExpeditionSites.MYSTIC_SWAMP.id) {
                 p = p.copy(gold = p.gold + 40)
+                notes += "(Swamp Combo +40G)"
             }
         }
 
@@ -1390,15 +1418,38 @@ object GameEngine {
             return buildLastStandingVictory(state, players)
         }
 
+        // Helper: tick down statuses at the END of a player's turn (preserving freshly applied ones)
+        fun tickEndOfTurnStatuses(statuses: List<StatusEffect>): List<StatusEffect> =
+            statuses.mapNotNull { s ->
+                if (s.skipNextTick) {
+                    s.copy(skipNextTick = false)
+                } else {
+                    val left = s.turnsRemaining - 1
+                    if (left > 0) s.copy(turnsRemaining = left) else null
+                }
+            }
+
         // Extra turn keeps active alive player
         if (!wasElimNotice && !current.isEliminated && pending?.grantsExtraTurn == true) {
-            players[pIdx] = current.copy(preRollActionUsed = false, dashBonus = 0)
+            players[pIdx] = current.copy(
+                statuses = tickEndOfTurnStatuses(current.statuses),
+                preRollActionUsed = false,
+                dashBonus = 0
+            )
             return state.copy(
                 players = players,
                 pendingCard = null,
                 adRerollUsedThisTurn = false,
                 turnPhase = TurnPhase.PRE_ROLL,
                 statusBanner = "${current.name} gets an EXTRA TURN!"
+            )
+        }
+
+        // Tick down the departing player's statuses (so 1-turn debuffs/buffs always last their full upcoming turn!)
+        if (!wasElimNotice && !current.isEliminated) {
+            players[pIdx] = current.copy(
+                statuses = tickEndOfTurnStatuses(current.statuses),
+                dashBonus = 0
             )
         }
 
@@ -1441,20 +1492,15 @@ object GameEngine {
             }
         }
 
-        // Tick down active player's start-of-turn cooldowns & status effects
+        // Apply start-of-turn Poison drain & cooldown tick for the incoming explorer
         var nextPlayer = players[nextIdx]
         var poisonNote = ""
         if (nextPlayer.hasStatus(StatusType.POISONED) && nextPlayer.explorer != ExplorerType.JUNGLE_BOTANIST) {
             nextPlayer = nextPlayer.copy(gold = (nextPlayer.gold - 20).coerceAtLeast(0))
             poisonNote = " (Poison -20G)"
         }
-        val tickedStatuses = nextPlayer.statuses.mapNotNull { s ->
-            val left = s.turnsRemaining - 1
-            if (left > 0) s.copy(turnsRemaining = left) else null
-        }
 
         players[nextIdx] = nextPlayer.copy(
-            statuses = tickedStatuses,
             activeCooldown = (nextPlayer.activeCooldown - 1).coerceAtLeast(0),
             dashBonus = 0,
             preRollActionUsed = false
@@ -1507,8 +1553,18 @@ object GameEngine {
         val rivalAhead = state.players
             .filter { it.id != actor.id && !it.isEliminated && it.tileIndex < BoardGenerator.TOTAL_TILES - 2 }
             .maxByOrNull { it.tileIndex }
-        val base = if (rivalAhead != null) rivalAhead.tileIndex + 3 else actor.tileIndex + 5
-        return base.coerceIn(2, BoardGenerator.TOTAL_TILES - 2)
+        val base = (if (rivalAhead != null) rivalAhead.tileIndex + 3 else actor.tileIndex + 5)
+            .coerceIn(2, BoardGenerator.TOTAL_TILES - 2)
+        val occupied = state.traps.map { it.tileIndex }.toSet() + state.obstructions.map { it.tileIndex }.toSet()
+        if (base !in occupied) return base
+        // Pick the closest clear tile near the leader instead of overwriting an existing trap
+        for (offset in 1..10) {
+            val forward = base + offset
+            if (forward in 2..(BoardGenerator.TOTAL_TILES - 2) && forward !in occupied) return forward
+            val back = base - offset
+            if (back in 2..(BoardGenerator.TOTAL_TILES - 2) && back !in occupied) return back
+        }
+        return base
     }
 
     fun decideAiPreRollAction(state: GameState, bot: PlayerState): Triple<TacticalActionType, Int?, Int?>? {
@@ -1539,9 +1595,10 @@ object GameEngine {
     private fun addOrRefreshStatus(
         current: List<StatusEffect>,
         type: StatusType,
-        turns: Int
+        turns: Int,
+        skipNextTick: Boolean = false
     ): List<StatusEffect> {
         val filtered = current.filterNot { it.type == type }
-        return filtered + StatusEffect(type, turns.coerceAtLeast(1))
+        return filtered + StatusEffect(type, turns.coerceAtLeast(1), skipNextTick = skipNextTick)
     }
 }

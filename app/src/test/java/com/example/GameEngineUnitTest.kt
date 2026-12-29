@@ -352,4 +352,70 @@ class GameEngineUnitTest {
         val brokeBot = lowHpBot.copy(hearts = 3, gold = 20)
         assertEquals("skip", GameEngine.chooseAiChoice(b10, brokeBot))
     }
+
+    @Test
+    fun oneTurnStatusesSurviveToPlayersUpcomingRollAndExpireAfterwards() {
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        val base = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 101L)
+        val vines = TileEventRegistry.RED_EVENTS.first { it.id == "R03" } // ROOTED (1 turn)
+        val patched = base.copy(
+            boardTiles = base.boardTiles.map { if (it.index == 3) it.copy(type = TileType.RED, assignedEventId = vines.id) else it },
+            players = base.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 3) else p }
+        )
+        val afterVines = GameEngine.resolveTileLanding(patched)
+        assertTrue(afterVines.players[0].hasStatus(StatusType.ROOTED))
+
+        // End P1 turn -> ROOTED must stay active with turnsRemaining == 1 for P1's next roll!
+        val p2Turn = GameEngine.finishTurn(afterVines)
+        assertTrue(p2Turn.players[0].hasStatus(StatusType.ROOTED))
+        assertEquals(1, p2Turn.players[0].statuses.first { it.type == StatusType.ROOTED }.turnsRemaining)
+
+        // End P2 turn -> P1 starts turn 2 STILL ROOTED so roll skips movement!
+        val p1Turn2 = GameEngine.finishTurn(p2Turn)
+        assertTrue(p1Turn2.players[0].hasStatus(StatusType.ROOTED))
+        assertEquals(0, GameEngine.calculateRoll(p1Turn2.players[0]).totalMove)
+
+        // End P1 turn 2 -> ROOTED expires cleanly!
+        val p2Turn2 = GameEngine.finishTurn(p1Turn2)
+        assertFalse(p2Turn2.players[0].hasStatus(StatusType.ROOTED))
+    }
+
+    @Test
+    fun phantomDiceDisplaysMatchingPairAndSmartTrapAvoidsOccupiedTile() {
+        val phantomPlayer = PlayerState(
+            id = 0,
+            name = "Mystic",
+            explorer = ExplorerType.MYSTIC_GUIDE,
+            statuses = listOf(StatusEffect(StatusType.PHANTOM_DICE, 1))
+        )
+        val rng = Random(123)
+        repeat(40) {
+            val roll = GameEngine.calculateRoll(phantomPlayer, rng)
+            if (roll.totalMove == 6) {
+                assertEquals("Matching Phantom Dice should show the matched pair", roll.die1, roll.die2)
+            }
+        }
+
+        val seats = listOf(
+            LobbySeatConfig(0, "Bot", ExplorerType.MAPMAKER, true),
+            LobbySeatConfig(1, "Lead", ExplorerType.SAFARI_SCOUT, false)
+        )
+        val base = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 8L)
+        assertTrue(base.statusBanner.contains("thinking"))
+
+        val withLead = base.copy(
+            players = base.players.mapIndexed { idx, p -> if (idx == 1) p.copy(tileIndex = 10) else p }
+        )
+        val (trapped, _) = GameEngine.applyPreRollTacticalAction(
+            state = withLead,
+            action = TacticalActionType.SET_TRAP,
+            targetTileIndex = 13,
+            trapType = TrapType.SNARE_TRAP
+        )
+        val nextTrapTile = GameEngine.findSmartTrapTile(trapped, trapped.players[0])
+        assertTrue("Smart trap should avoid occupied tile 13", nextTrapTile != 13)
+    }
 }

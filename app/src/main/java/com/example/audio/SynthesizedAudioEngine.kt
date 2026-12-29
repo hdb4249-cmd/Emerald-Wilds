@@ -19,8 +19,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
@@ -41,6 +43,8 @@ class SynthesizedAudioEngine(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sampleRate = 22050
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val activeSfxTracks = AtomicInteger(0)
+    private val maxConcurrentSfxTracks = 4
 
     @Volatile private var musicEnabled = true
     @Volatile private var sfxEnabled = true
@@ -49,7 +53,7 @@ class SynthesizedAudioEngine(context: Context) {
     @Volatile private var isIntenseMode = false
 
     private var bgmJob: Job? = null
-    private var bgmTrack: AudioTrack? = null
+    @Volatile private var bgmTrack: AudioTrack? = null
     private var exoPlayer: ExoPlayer? = null
     private val soundPool: SoundPool = SoundPool.Builder()
         .setMaxStreams(6)
@@ -76,7 +80,7 @@ class SynthesizedAudioEngine(context: Context) {
             "gold_collect", "tile_green", "tile_red", "tile_blue", "combo_trigger",
             "heart_lose", "heart_heal", "shield_block", "help_chime", "backstab_slash",
             "trap_snap", "obstruct_thud", "ability_cast", "unlock_chime", "victory_fanfare",
-            "beast_roar", "weather_thunder", "portal_warp"
+            "beast_roar", "weather_thunder", "portal_warp", "turn_change"
         )
         keys.forEach { key ->
             val resId = appContext.resources.getIdentifier("sfx_$key", "raw", appContext.packageName)
@@ -118,17 +122,20 @@ class SynthesizedAudioEngine(context: Context) {
     fun release() {
         stopBgm()
         runCatching { soundPool.release() }
+        runCatching { scope.cancel() }
     }
 
+    @Synchronized
     private fun stopBgm() {
         bgmJob?.cancel()
         bgmJob = null
-        runCatching {
-            bgmTrack?.pause()
-            bgmTrack?.flush()
-            bgmTrack?.release()
-        }
+        val oldTrack = bgmTrack
         bgmTrack = null
+        runCatching {
+            oldTrack?.pause()
+            oldTrack?.flush()
+            oldTrack?.release()
+        }
         mainHandler.post {
             runCatching {
                 exoPlayer?.stop()
@@ -207,9 +214,12 @@ class SynthesizedAudioEngine(context: Context) {
                 offset = if (end >= loopPcm.size) 0 else end
             }
 
-            runCatching {
-                track.stop()
-                track.release()
+            if (bgmTrack === track) {
+                bgmTrack = null
+                runCatching {
+                    track.stop()
+                    track.release()
+                }
             }
         }
     }
@@ -333,6 +343,7 @@ class SynthesizedAudioEngine(context: Context) {
         sfxCache["beast_roar"] = makeJaguarRumble()
         sfxCache["weather_thunder"] = makeThunderRoll()
         sfxCache["portal_warp"] = makeCardWhoosh()
+        sfxCache["turn_change"] = makeChimeCascade(doubleArrayOf(392.0, 523.25), 0.22, 0.24f)
     }
 
     fun playSfx(key: String, hopStep: Int = 0) {
@@ -383,32 +394,43 @@ class SynthesizedAudioEngine(context: Context) {
     }
 
     private fun playOneShot(pcm: ShortArray) {
-        val track = runCatching {
-            AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_GAME)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes((pcm.size * 2).coerceAtLeast(1024))
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .build()
-        }.getOrNull() ?: return
+        if (activeSfxTracks.incrementAndGet() > maxConcurrentSfxTracks) {
+            activeSfxTracks.decrementAndGet()
+            return
+        }
+        var track: AudioTrack? = null
+        try {
+            track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes((pcm.size * 2).coerceAtLeast(1024))
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+            }.getOrNull() ?: return
 
-        runCatching {
-            track.write(pcm, 0, pcm.size)
-            track.play()
-            Thread.sleep((pcm.size * 1000L / sampleRate) + 45L)
-            track.stop()
-            track.release()
+            runCatching {
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                Thread.sleep((pcm.size * 1000L / sampleRate) + 45L)
+            }
+        } finally {
+            runCatching {
+                track?.stop()
+                track?.release()
+            }
+            activeSfxTracks.decrementAndGet()
         }
     }
 

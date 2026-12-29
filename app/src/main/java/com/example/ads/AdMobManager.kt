@@ -7,7 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,11 +15,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.theme.CarvedBronze
 import com.example.ui.theme.MahoganyDark
 import com.example.ui.theme.ParchmentMid
@@ -115,7 +118,7 @@ object AdMobManager {
         onUnavailable: (String) -> Unit
     ) {
         val ad = rewardedAd
-        if (activity == null || ad == null) {
+        if (activity == null || activity.isFinishing || ad == null) {
             activity?.let { preloadRewardedAd(it.applicationContext) }
             onUnavailable("Ad unavailable right now — try again in a moment.")
             return
@@ -138,17 +141,19 @@ object AdMobManager {
 }
 
 /**
- * Clean 50dp bottom safe-zone adaptive AdMob banner (official test ad unit).
+ * Anchored adaptive AdMob banner safe zone (official test ad unit) with lifecycle pause/resume.
  */
 @Composable
 fun AdaptiveBannerSlot(modifier: Modifier = Modifier) {
     val isPreview = LocalInspectionMode.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val widthDp = LocalConfiguration.current.screenWidthDp.coerceAtLeast(320)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .heightIn(min = 50.dp)
             .background(MahoganyDark)
             .border(width = 1.dp, color = CarvedBronze.copy(alpha = 0.55f)),
         contentAlignment = Alignment.Center
@@ -156,11 +161,14 @@ fun AdaptiveBannerSlot(modifier: Modifier = Modifier) {
         if (isPreview) {
             Text("AdMob Banner (Test)", style = MaterialTheme.typography.labelSmall, color = ParchmentMid)
         } else {
-            val adView = remember {
+            val adView = remember(widthDp) {
                 runCatching {
+                    val adaptiveSize = runCatching {
+                        AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, widthDp)
+                    }.getOrDefault(AdSize.BANNER)
                     AdView(context).apply {
                         adUnitId = AdMobManager.TEST_BANNER_AD_UNIT_ID
-                        setAdSize(AdSize.BANNER)
+                        setAdSize(adaptiveSize)
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -170,8 +178,17 @@ fun AdaptiveBannerSlot(modifier: Modifier = Modifier) {
                 }.getOrNull()
             }
             if (adView != null) {
-                DisposableEffect(adView) {
+                DisposableEffect(adView, lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_RESUME -> runCatching { adView.resume() }
+                            Lifecycle.Event.ON_PAUSE -> runCatching { adView.pause() }
+                            else -> Unit
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
                         runCatching { adView.destroy() }
                     }
                 }

@@ -51,6 +51,7 @@ import com.example.ui.components.EliminationModal
 import com.example.ui.components.EventCardModal
 import com.example.ui.components.HowToPlayDialog
 import com.example.ui.components.JewelActionButton
+import com.example.ui.components.MatchHistoryDialog
 import com.example.ui.components.MatchLogDialog
 import com.example.ui.components.PlayerInspectDialog
 import com.example.ui.components.SettingsDialog
@@ -142,11 +143,13 @@ fun EmeraldWildsApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val progress by viewModel.userProgress.collectAsStateWithLifecycle()
+    val recentMatches by viewModel.recentMatches.collectAsStateWithLifecycle()
 
     // Proper Back navigation across custom screen states
-    BackHandler(enabled = uiState.screen != AppScreen.TITLE) {
+    BackHandler(enabled = uiState.screen != AppScreen.TITLE || uiState.showMatchHistoryDialog) {
         when {
             uiState.inspectedPlayerId != null -> viewModel.inspectPlayer(null)
+            uiState.showMatchHistoryDialog -> viewModel.setMatchHistoryVisible(false)
             uiState.showTacticsSheet -> viewModel.setTacticsSheetVisible(false)
             uiState.showSettingsDialog -> viewModel.setSettingsVisible(false)
             uiState.showHowToPlayDialog -> viewModel.setHowToPlayVisible(false)
@@ -170,7 +173,8 @@ fun EmeraldWildsApp(
                     onPlayClick = { viewModel.navigateTo(AppScreen.LOBBY) },
                     onSitesClick = { viewModel.navigateTo(AppScreen.LOBBY) },
                     onHowToPlayClick = { viewModel.setHowToPlayVisible(true) },
-                    onSettingsClick = { viewModel.setSettingsVisible(true) }
+                    onSettingsClick = { viewModel.setSettingsVisible(true) },
+                    onHistoryClick = { viewModel.setMatchHistoryVisible(true) }
                 )
 
                 AppScreen.LOBBY -> LobbyScreen(
@@ -196,7 +200,8 @@ fun EmeraldWildsApp(
                     onOpenMenu = { viewModel.setPauseMenuVisible(true) },
                     onOpenLog = { viewModel.setMatchLogVisible(true) },
                     onCycleSpeed = viewModel::cycleGameSpeed,
-                    onInspectPlayer = viewModel::inspectPlayer
+                    onInspectPlayer = viewModel::inspectPlayer,
+                    onPeekTile = viewModel::peekTile
                 )
 
                 AppScreen.VICTORY -> VictoryScreen(
@@ -293,6 +298,13 @@ fun EmeraldWildsApp(
                 logs = uiState.gameState.recentLog,
                 players = uiState.gameState.players,
                 onDismiss = { viewModel.setMatchLogVisible(false) }
+            )
+        }
+
+        if (uiState.showMatchHistoryDialog) {
+            MatchHistoryDialog(
+                matches = recentMatches,
+                onDismiss = { viewModel.setMatchHistoryVisible(false) }
             )
         }
 

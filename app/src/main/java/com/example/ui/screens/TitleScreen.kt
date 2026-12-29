@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,7 +69,8 @@ fun TitleScreen(
     onPlayClick: () -> Unit,
     onSitesClick: () -> Unit,
     onHowToPlayClick: () -> Unit,
-    onSettingsClick: () -> Unit
+    onSettingsClick: () -> Unit,
+    onHistoryClick: () -> Unit = {}
 ) {
     val activeTheme = ExpeditionSites.EMERALD_CANOPY
     val pulse = rememberInfiniteTransition(label = "title_gem")
@@ -235,7 +237,10 @@ fun TitleScreen(
                     cornerRadius = 14.dp,
                     borderColor = CarvedBronze,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp, horizontal = 14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onHistoryClick)
+                        .testTag("title_history_card")
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -249,7 +254,7 @@ fun TitleScreen(
                                 color = ParchmentLight
                             )
                             Text(
-                                text = "Pass & Play on One Device + AI Bots",
+                                text = "Tap for Match History • Pass & Play + AI Bots",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ParchmentMid
                             )

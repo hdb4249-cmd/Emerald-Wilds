@@ -17,10 +17,12 @@ import com.example.domain.model.GameState
 import com.example.domain.model.LobbySeatConfig
 import com.example.domain.model.StatusType
 import com.example.domain.model.TacticalActionType
+import com.example.domain.model.TileType
 import com.example.domain.model.TrapType
 import com.example.domain.model.TurnPhase
 import com.example.engine.BoardGenerator
 import com.example.engine.GameEngine
+import com.example.engine.TileEventRegistry
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,6 +66,7 @@ data class MainUiState(
     val showSettingsDialog: Boolean = false,
     val showHowToPlayDialog: Boolean = false,
     val showMatchLogDialog: Boolean = false,
+    val showMatchHistoryDialog: Boolean = false,
     val showPauseMenu: Boolean = false,
     val toastMessage: String? = null
 ) {
@@ -156,7 +159,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 screen = screen,
                 showPauseMenu = false,
                 showTacticsSheet = false,
+                showMatchHistoryDialog = false,
                 inspectedPlayerId = null,
+                toastMessage = null,
                 isDiceRolling = false,
                 isAnimatingMove = false,
                 hoppingPlayerId = null,
@@ -178,6 +183,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun nextAvailableName(seats: List<LobbySeatConfig>, isBot: Boolean, excludeSlot: Int = -1): String {
+        val existing = seats.filter { it.slotIndex != excludeSlot }.map { it.name }.toSet()
+        val prefix = if (isBot) "Bot " else "P"
+        val num = (1..12).firstOrNull { "$prefix$it" !in existing } ?: (seats.size + 1)
+        return "$prefix$num"
+    }
+
     fun addSeat(isBot: Boolean) {
         audio.playSfx("ui_tap")
         _uiState.update { state ->
@@ -190,7 +202,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             val nextIndex = state.seats.size
             val newSeat = LobbySeatConfig(
                 slotIndex = nextIndex,
-                name = if (isBot) "Bot ${state.seats.count { it.isBot } + 1}" else "P${nextIndex + 1}",
+                name = nextAvailableName(state.seats, isBot),
                 explorer = nextExplorer,
                 isBot = isBot,
                 botDifficulty = BotDifficulty.TACTICAL
@@ -217,9 +229,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             val updated = state.seats.map { seat ->
                 if (seat.slotIndex == slotIndex) {
+                    val isAutoPlayerName = seat.name.matches(Regex("P\\d+"))
+                    val isAutoBotName = seat.name.matches(Regex("Bot \\d+"))
                     val autoName = when {
-                        isBot && seat.name.startsWith("P") -> "Bot ${slotIndex + 1}"
-                        !isBot && seat.name.startsWith("Bot") -> "P${slotIndex + 1}"
+                        isBot && isAutoPlayerName -> nextAvailableName(state.seats, true, excludeSlot = slotIndex)
+                        !isBot && isAutoBotName -> nextAvailableName(state.seats, false, excludeSlot = slotIndex)
                         else -> seat.name
                     }
                     seat.copy(isBot = isBot, botDifficulty = difficulty, name = autoName)
@@ -333,7 +347,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 gameState = newGame,
                 showPauseMenu = false,
                 showTacticsSheet = false,
+                showMatchHistoryDialog = false,
                 inspectedPlayerId = null,
+                toastMessage = null,
                 isDiceRolling = false,
                 isAnimatingMove = false,
                 hoppingPlayerId = null,
@@ -361,6 +377,31 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(inspectedPlayerId = playerId) }
     }
 
+    fun peekTile(tileIndex: Int) {
+        val gs = _uiState.value.gameState
+        val tile = gs.boardTiles.getOrNull(tileIndex) ?: return
+        audio.playSfx("ui_tap")
+        val typeLabel = when (tile.type) {
+            TileType.START -> "Base Camp"
+            TileType.TEMPLE -> "Heart of the Temple (Finish!)"
+            TileType.RED -> "Red Hazard"
+            TileType.GREEN -> "Green Boon"
+            TileType.BLUE -> "Blue Mystery"
+            TileType.CAMP -> "Supply Crate"
+        }
+        val actor = gs.activePlayer
+        val isMapmakerPeek = actor != null &&
+            actor.explorer == ExplorerType.MAPMAKER &&
+            !actor.isEliminated &&
+            tileIndex in (actor.tileIndex + 1)..(actor.tileIndex + 3)
+        val eventHint = if (isMapmakerPeek && tile.assignedEventId.isNotEmpty()) {
+            TileEventRegistry.byId(tile.assignedEventId)?.title?.let { " — $it" } ?: ""
+        } else ""
+        val trapHint = if (gs.traps.any { it.tileIndex == tileIndex }) " • Trap!" else ""
+        val obsHint = if (gs.obstructions.any { it.tileIndex == tileIndex }) " • Blocked Log" else ""
+        showToast("Tile #${tile.index} • $typeLabel$eventHint$trapHint$obsHint")
+    }
+
     fun setTacticsSheetVisible(visible: Boolean) {
         audio.playSfx("ui_tap")
         _uiState.update { it.copy(showTacticsSheet = visible) }
@@ -379,6 +420,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun setMatchLogVisible(visible: Boolean) {
         audio.playSfx("ui_tap")
         _uiState.update { it.copy(showMatchLogDialog = visible) }
+    }
+
+    fun setMatchHistoryVisible(visible: Boolean) {
+        audio.playSfx("ui_tap")
+        _uiState.update { it.copy(showMatchHistoryDialog = visible) }
     }
 
     fun setPauseMenuVisible(visible: Boolean) {
@@ -806,6 +852,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             if (next.turnPhase == TurnPhase.VICTORY) {
                 recordMatchVictory(next)
             } else {
+                if (next.activePlayerIndex != current.activePlayerIndex) audio.playSfx("turn_change")
                 audio.setScene(next.siteId, next.isLateGameIntensity)
                 scheduleBotIfNeeded()
             }
@@ -838,6 +885,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             if (next.turnPhase == TurnPhase.VICTORY) {
                 recordMatchVictory(next)
             } else {
+                if (next.activePlayerIndex != current.activePlayerIndex) audio.playSfx("turn_change")
                 audio.setScene(next.siteId, next.isLateGameIntensity)
                 scheduleBotIfNeeded()
             }
