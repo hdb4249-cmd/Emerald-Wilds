@@ -9,6 +9,11 @@ enum class AppScreen {
     VICTORY
 }
 
+enum class PlayMode(val label: String) {
+    TABLETOP_FLAT("Tabletop Flat"),
+    HANDHELD("Handheld")
+}
+
 enum class TileType {
     START,
     RED,

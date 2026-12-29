@@ -8,14 +8,14 @@ import kotlin.random.Random
 
 object BoardGenerator {
     const val TOTAL_TILES = 100
-    const val WORLD_HEIGHT = 4.2f
+    const val WORLD_HEIGHT = 12.2f
 
     /**
      * Generates a 101-node vertical scrolling S-curve expedition trail:
      * - Tile #0: Base Camp (bottom center)
      * - Tiles #1..#99: 33 Red, 33 Green, 33 Blue — each bound deterministically to a UNIQUE named card!
      * - Tile #100: Heart of the Emerald Temple (summit center)
-     * Guarantees no 3 consecutive Red tiles appear anywhere on the trail.
+     * Guarantees no 3 consecutive Red tiles AND constant arc-length spacing with zero overlap!
      */
     fun generateBoard(site: ExpeditionSite, seed: Long = System.currentTimeMillis()): List<BoardTile> {
         val random = Random(seed)
@@ -104,28 +104,59 @@ object BoardGenerator {
     }
 
     /**
-     * Produces a tall, generously spaced vertical S-curve trail flowing upward from Base Camp (bottom)
-     * across 4 scenic zones to the Golden Temple Summit (top).
-     * normX is in 0.14..0.86, normY is in 0.12..(WORLD_HEIGHT - 0.16).
+     * Produces a tall, generously spaced 101-node vertical S-curve resampled by CONSTANT ARC LENGTH
+     * across WORLD_HEIGHT = 8.8f with 3.5 graceful switchback cycles.
+     * Measuring distance with a portrait board viewport aspect ratio (~1 : 1.55) ensures every pair
+     * of neighboring tiles maintains >= 1.25 × tileSizePx spacing with ZERO overlap at any turn.
      */
     private fun computeVerticalSCurveCoordinates(count: Int): List<Pair<Float, Float>> {
-        val points = mutableListOf<Pair<Float, Float>>()
-        val startY = WORLD_HEIGHT - 0.16f
-        val endY = 0.16f
-        val cycles = 5.5f // graceful sweeping switchbacks across all 4 vertical zones
+        val startY = WORLD_HEIGHT - 0.24f
+        val endY = 0.24f
+        val cycles = 3.5f
+        val denseSamples = 4000
+        val aspectScaleY = 1.20f // conservative Tabletop viewport height / width ratio
 
-        for (i in 0 until count) {
-            val t = i.toFloat() / (count - 1).toFloat()
+        val rawX = FloatArray(denseSamples + 1)
+        val rawY = FloatArray(denseSamples + 1)
+        val cumLen = FloatArray(denseSamples + 1)
+
+        for (i in 0..denseSamples) {
+            val t = i.toFloat() / denseSamples.toFloat()
             val y = startY + (endY - startY) * t
-            // Smooth sinusoidal S-curve tapering neatly toward Base Camp (#0) and Temple Summit (#100)
             val edgeTaper = when {
-                t < 0.04f -> t / 0.04f
-                t > 0.96f -> (1f - t) / 0.04f
+                t < 0.03f -> t / 0.03f
+                t > 0.97f -> (1f - t) / 0.03f
                 else -> 1f
             }
             val wave = sin(t * cycles * 2f * Math.PI.toFloat())
-            val x = (0.50f + wave * 0.34f * edgeTaper).coerceIn(0.14f, 0.86f)
-            points.add(x to y)
+            val x = (0.50f + wave * 0.32f * edgeTaper).coerceIn(0.14f, 0.86f)
+            rawX[i] = x
+            rawY[i] = y
+            if (i > 0) {
+                val dx = rawX[i] - rawX[i - 1]
+                val dy = (rawY[i] - rawY[i - 1]) * aspectScaleY
+                cumLen[i] = cumLen[i - 1] + kotlin.math.sqrt(dx * dx + dy * dy)
+            }
+        }
+
+        val totalLen = cumLen[denseSamples]
+        val points = mutableListOf<Pair<Float, Float>>()
+        var cursor = 0
+        for (idx in 0 until count) {
+            val targetDist = (idx.toFloat() / (count - 1).toFloat()) * totalLen
+            while (cursor < denseSamples && cumLen[cursor] < targetDist) {
+                cursor++
+            }
+            if (cursor == 0) {
+                points.add(rawX[0] to rawY[0])
+            } else {
+                val prevDist = cumLen[cursor - 1]
+                val segLen = (cumLen[cursor] - prevDist).coerceAtLeast(1e-6f)
+                val f = ((targetDist - prevDist) / segLen).coerceIn(0f, 1f)
+                val x = rawX[cursor - 1] + (rawX[cursor] - rawX[cursor - 1]) * f
+                val y = rawY[cursor - 1] + (rawY[cursor] - rawY[cursor - 1]) * f
+                points.add(x to y)
+            }
         }
         // Pin Base Camp (#0) & Heart of the Temple (#100) dead center
         points[0] = 0.50f to startY

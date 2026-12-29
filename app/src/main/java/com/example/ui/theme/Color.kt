@@ -34,3 +34,22 @@ val HelpEmerald = Color(0xFF38D487)
 val BackstabCrimson = Color(0xFFE04848)
 val ObstructSlate = Color(0xFF8C7A6B)
 val TrapViolet = Color(0xFFB566F2)
+
+// High-Contrast Forest Emerald Roll Button Tokens
+val ForestBtnTop = Color(0xFF0E6238)
+val ForestBtnBottom = Color(0xFF073B20)
+val CreamGoldText = Color(0xFFFFF4C7)
+
+// Distinct P1–P6 Player Identity Colors for Pedestals, Chevrons & Mini-Map Pins
+val PlayerColors = listOf(
+    Color(0xFF2CE68B), // P1 Emerald
+    Color(0xFF36D1FF), // P2 Cyan
+    Color(0xFFFFB238), // P3 Amber
+    Color(0xFFFF4D5A), // P4 Crimson
+    Color(0xFFB46BFF), // P5 Violet
+    Color(0xFFFF7A59)  // P6 Coral
+)
+
+fun playerIdentityColor(playerId: Int): Color =
+    PlayerColors[playerId.mod(PlayerColors.size)]
+

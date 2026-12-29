@@ -50,6 +50,13 @@ class GameEngineUnitTest {
                     tiles[i - 2].type == TileType.RED
                 assertFalse("Triple Red found on ${site.name} at $i", tripleRed)
             }
+            // Verify constant arc-length spacing leaves generous room with zero overlaps (~1:1.55 portrait aspect)
+            for (i in 1 until tiles.size) {
+                val dx = tiles[i].normX - tiles[i - 1].normX
+                val dy = (tiles[i].normY - tiles[i - 1].normY) * 1.55f
+                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                assertTrue("Tile $i too close to ${i - 1} (dist=$dist)", dist >= 0.14f)
+            }
         }
     }
 

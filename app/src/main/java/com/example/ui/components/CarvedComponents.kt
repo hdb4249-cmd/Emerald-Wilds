@@ -64,9 +64,12 @@ import com.example.domain.model.VfxKind
 import com.example.ui.theme.AntiqueGold
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CarvedBronze
+import com.example.ui.theme.CreamGoldText
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldGlow
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.ForestBtnBottom
+import com.example.ui.theme.ForestBtnTop
 import com.example.ui.theme.MahoganyDark
 import com.example.ui.theme.MahoganyLight
 import com.example.ui.theme.MahoganyMid
@@ -197,7 +200,7 @@ fun CarvedWoodPanel(
 }
 
 /**
- * Signature beveled emerald-and-gold CTA button used for ROLL DICE and START EXPEDITION.
+ * Signature beveled forest-emerald-and-gold CTA button with high-contrast cream-gold Cinzel text.
  */
 @Composable
 fun JewelActionButton(
@@ -212,21 +215,28 @@ fun JewelActionButton(
     val bgBrush = if (!enabled) {
         Brush.verticalGradient(listOf(Color(0xFF4A4A46), Color(0xFF2D2D2A)))
     } else if (isGoldStyle) {
-        Brush.verticalGradient(listOf(BrightGold, AntiqueGold, Color(0xFFAE7920)))
+        Brush.verticalGradient(listOf(BrightGold, AntiqueGold, Color(0xFF9F6E1A)))
     } else {
-        Brush.verticalGradient(listOf(EmeraldGlow, EmeraldPrimary, EmeraldDeep))
+        Brush.verticalGradient(listOf(ForestBtnTop, Color(0xFF0A4E2C), ForestBtnBottom))
     }
-    val borderColor = if (!enabled) Color(0xFF6B6B66) else if (isGoldStyle) Color(0xFFFFF0B8) else BrightGold
-    val textColor = if (!enabled) Color(0xFFB5B2A8) else if (isGoldStyle) MahoganyDark else Color.White
+    val borderColor = if (!enabled) Color(0xFF6B6B66) else if (isGoldStyle) Color(0xFFFFF2C2) else AntiqueGold
+    val textColor = if (!enabled) Color(0xFFB5B2A8) else if (isGoldStyle) MahoganyDark else CreamGoldText
+    val textShadow = if (enabled && !isGoldStyle) {
+        androidx.compose.ui.graphics.Shadow(
+            color = Color.Black.copy(alpha = 0.9f),
+            offset = Offset(0f, 2f),
+            blurRadius = 3f
+        )
+    } else null
 
     Box(
         modifier = modifier
             .shadow(if (enabled) 10.dp else 2.dp, shape)
             .clip(shape)
             .background(bgBrush)
-            .border(2.dp, borderColor, shape)
+            .border(2.5.dp, borderColor, shape)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
@@ -238,14 +248,14 @@ fun JewelActionButton(
                     imageVector = leadingIcon,
                     contentDescription = null,
                     tint = textColor,
-                    modifier = Modifier.size(20.dp).padding(end = 4.dp)
+                    modifier = Modifier.size(19.dp).padding(end = 4.dp)
                 )
             }
             Text(
                 text = text,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelLarge.copy(shadow = textShadow),
                 color = textColor,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.ExtraBold,
                 textAlign = TextAlign.Center,
                 maxLines = 1
             )
@@ -362,13 +372,15 @@ fun ExplorerAvatarBadge(
 }
 
 /**
- * Full-screen kinetic VFX burst overlay fired on Backstab, Help, Obstruct,
+ * Tile-anchored kinetic VFX burst overlay fired on Backstab, Help, Obstruct,
  * Trap Snap, Active Ability, Combo Trigger, and Gold Gains!
+ * Pass [anchorFraction] (0..1 screen coords of the landed tile) to erupt directly from that tile.
  */
 @Composable
 fun VfxBurstOverlay(
     vfx: ActiveVfx?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    anchorFraction: Offset = Offset(0.5f, 0.5f)
 ) {
     if (vfx == null) return
     val infinite = rememberInfiniteTransition(label = "vfx_${vfx.id}")
@@ -391,9 +403,9 @@ fun VfxBurstOverlay(
     }
 
     Canvas(modifier = modifier) {
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        val maxR = size.minDimension * 0.48f
+        val cx = (anchorFraction.x.coerceIn(0.1f, 0.9f)) * size.width
+        val cy = (anchorFraction.y.coerceIn(0.1f, 0.9f)) * size.height
+        val maxR = size.minDimension * 0.44f
         val alpha = (1f - progress * 0.85f).coerceIn(0f, 1f)
 
         // Expanding energy shockwave rings

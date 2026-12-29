@@ -67,6 +67,7 @@ import com.example.domain.model.ExpeditionSite
 import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.ExplorerType
 import com.example.domain.model.LobbySeatConfig
+import com.example.domain.model.PlayMode
 import com.example.ui.MainUiState
 import com.example.ui.components.BiomeAmbientParticles
 import com.example.ui.components.CarvedWoodPanel
@@ -100,6 +101,7 @@ fun LobbyScreen(
     onAssignExplorerToSeat: (Int, ExplorerType) -> Unit,
     onSelectOrUnlockSite: (String) -> Unit,
     onToggleExactRoll: () -> Unit,
+    onSelectPlayMode: (PlayMode) -> Unit,
     onStartExpedition: () -> Unit
 ) {
     val activeSite = ExpeditionSites.byId(uiState.selectedSiteId)
@@ -151,6 +153,47 @@ fun LobbyScreen(
                     .padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Play Mode Toggle: Tabletop Flat (Default) vs. Handheld
+                CarvedWoodPanel(
+                    cornerRadius = 14.dp,
+                    borderColor = BrightGold.copy(alpha = 0.72f),
+                    contentPadding = PaddingValues(8.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("PLAY MODE", style = MaterialTheme.typography.labelLarge, color = BrightGold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            PlayMode.entries.forEach { mode ->
+                                val selected = uiState.playMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (selected) Brush.verticalGradient(listOf(Color(0xFF0E6238), Color(0xFF073B20)))
+                                            else Brush.verticalGradient(listOf(Color(0xFF3E2417), MahoganyDark))
+                                        )
+                                        .border(
+                                            width = if (selected) 2.dp else 1.dp,
+                                            color = if (selected) BrightGold else CarvedBronze.copy(alpha = 0.6f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { onSelectPlayMode(mode) }
+                                        .testTag("play_mode_${mode.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = mode.label.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) Color(0xFFFFF4C7) else ParchmentMid,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Header: Seat Counter + Explicit Add Human / Add Bot Buttons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
