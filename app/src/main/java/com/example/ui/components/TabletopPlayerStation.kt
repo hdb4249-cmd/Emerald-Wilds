@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -290,19 +291,34 @@ fun TabletopPlayerStation(
                 }
             }
 
-            // Middle Row: Embedded Wooden Dice Tray (clickable to roll when active human)
+            // Middle Row: Embedded Wooden Dice Tray (scales up ~1.25x while active player is rolling!)
+            val activeRolling = isActive && isRolling
+            val targetDieSize = when {
+                activeRolling && compactMode -> 30.dp
+                activeRolling -> 38.dp
+                compactMode -> 24.dp
+                else -> 31.dp
+            }
+            val targetTrayHeight = when {
+                activeRolling && compactMode -> 46.dp
+                activeRolling -> 56.dp
+                compactMode -> 38.dp
+                else -> 46.dp
+            }
+            val animDieSize by animateDpAsState(targetValue = targetDieSize, animationSpec = tween(220), label = "die_zoom")
+            val animTrayHeight by animateDpAsState(targetValue = targetTrayHeight, animationSpec = tween(220), label = "tray_zoom")
             WoodenDiceTray(
                 die1 = if (isActive) die1 else 3,
                 die2 = if (isActive) die2 else 5,
-                isRolling = isActive && isRolling,
+                isRolling = activeRolling,
                 enabled = isActive && canRoll,
                 onRollClick = onRollDice,
-                dieSize = if (compactMode) 22.dp else 28.dp,
+                dieSize = animDieSize,
                 lastRollTotal = if (isActive) lastRollTotal else 0,
                 skin = diceSkin,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (compactMode) 36.dp else 44.dp)
+                    .height(animTrayHeight)
             )
 
             // Bottom Row: Active station shows ROLL + compact ABL & TAC buttons; inactive shows tile/waiting badge

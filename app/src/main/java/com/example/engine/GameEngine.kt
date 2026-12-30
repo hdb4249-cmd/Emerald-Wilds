@@ -192,7 +192,7 @@ object GameEngine {
             modParts += "+${player.dashBonus} Dash"
         }
         if (player.hasStatus(StatusType.CONFUSED)) {
-            move = -move.coerceAtLeast(1)
+            if (move > 0) move = -move
             note = (if (note.isEmpty()) "" else "$note · ") + "Confused! Moving backward!"
             modParts += "Confused"
         }
@@ -227,33 +227,46 @@ object GameEngine {
         playerIdx: Int,
         newTileIndex: Int
     ): Pair<GameState, String?> {
-        val unclaimedGate = state.matchLength.gateTiles.firstOrNull { gate ->
+        val crossedGates = state.matchLength.gateTiles.filter { gate ->
             newTileIndex >= gate && gate !in state.claimedGates
-        } ?: return state to null
+        }
+        if (crossedGates.isEmpty()) return state to null
 
         val player = state.players.getOrNull(playerIdx) ?: return state to null
         val players = state.players.toMutableList()
-        val gateName = when (unclaimedGate) {
-            25 -> "Hanging Rope Bridge"
-            50 -> "Mossy Sunken Arch"
-            75 -> "Obsidian Guardian Gate"
-            else -> "Milestone Gate #$unclaimedGate"
+        val totalBonus = GATE_BONUS_GOLD * crossedGates.size
+        players[playerIdx] = player.copy(gold = player.gold + totalBonus)
+
+        val gateLabels = crossedGates.map { gate ->
+            val name = when (gate) {
+                25 -> "Hanging Rope Bridge"
+                50 -> "Mossy Sunken Arch"
+                75 -> "Obsidian Guardian Gate"
+                else -> "Milestone Gate #$gate"
+            }
+            "#$gate ($name)"
         }
-        val bonus = GATE_BONUS_GOLD
-        players[playerIdx] = player.copy(gold = player.gold + bonus)
-        val msg = "GATE #$unclaimedGate ($gateName)! ${player.name} claims +${bonus}G First-Explorer Bonus!"
+        val msg = if (crossedGates.size == 1) {
+            "GATE ${gateLabels.first()}! ${player.name} claims +${totalBonus}G First-Explorer Bonus!"
+        } else {
+            "GATES ${gateLabels.joinToString(" & ")}! ${player.name} claims +${totalBonus}G First-Explorer Bonus!"
+        }
+        val topGate = crossedGates.last()
+        val popups = crossedGates.map { gate ->
+            FloatingPopup(tileIndex = gate, text = "GATE +${GATE_BONUS_GOLD}G!", colorHex = 0xFFFFD66B)
+        }
         val updated = state.copy(
             players = players,
-            claimedGates = state.claimedGates + unclaimedGate,
+            claimedGates = state.claimedGates + crossedGates,
             statusBanner = msg,
             recentLog = (listOf(msg) + state.recentLog).take(12),
             activeVfx = ActiveVfx(
                 kind = VfxKind.GOLD,
-                message = "GATE #$unclaimedGate +${bonus}G!",
-                tileIndex = unclaimedGate,
+                message = if (crossedGates.size == 1) "GATE #$topGate +${totalBonus}G!" else "${crossedGates.size} GATES +${totalBonus}G!",
+                tileIndex = topGate,
                 accentHex = 0xFFFFD66B
             ),
-            floatingPopups = listOf(FloatingPopup(tileIndex = unclaimedGate, text = "GATE +${bonus}G!", colorHex = 0xFFFFD66B))
+            floatingPopups = popups
         )
         return updated to msg
     }

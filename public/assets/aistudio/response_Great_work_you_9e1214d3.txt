@@ -1,0 +1,208 @@
+1. Why the Dice Look Like "Paper Dice" — and How to Fix It
+In DiceTray.kt, TumblingDieSlot applies graphicsLayer { rotationX = rotX; rotationY = rotY } to a single flat 2D Canvas (IvoryDieFace). Because a single square has zero thickness, rotating it 720° makes it collapse to a razor-thin line at 90°/270° and show its flat back at 180° — identical to flipping a playing card. On top of that, spinPhase uses an infiniteRepeatable loop that snaps abruptly back to 0° when isRolling turns false, causing a harsh pop on landing.
+
+The cleanest fix in pure Jetpack Compose (zero OpenGL/Filament bloat, works inside 180°-rotated TabletopPlayerStations, and keeps all 4 of your DiceSkins) is a true 6-faced 3D projected cube in Canvas:
+
+Define all 6 faces with opposite sides summing to 7 (1↔6, 2↔5, 3↔4), each with its own 3D normal (n) and local axes (u, v).
+
+Back-face cull (rotatedNormal.z > 0) and depth-sort the 1–3 visible faces every frame.
+
+Shade each visible face with directional Lambertian lighting (dot(normal, lightDir)) so the top face is bright, the side face is mid-toned, and the lower face is shadowed — giving instant chunky volume.
+
+Project each pip onto the face's 3D (u, v) plane so pips foreshorten naturally on angled side faces.
+
+Drive the tumble with a one-shot Animatable (zero idle CPU/GPU drain!) that spins 2–3 full rotations and decelerates directly onto the rolled face at a subtle (-14°, +16°) isometric resting angle so you still see 3D side bevels even at rest.
+
+Drop this Die3DCube directly into DiceTray.kt to replace TumblingDieSlot + IvoryDieFace:
+
+Kotlin
+
+
+private data class Vec3(val x: Float, val y: Float, val z: Float)
+private data class CubeFace(val value: Int, val n: Vec3, val u: Vec3, val v: Vec3)
+
+private val DIE_FACES = listOf(
+    CubeFace(1, Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f)),   // Front
+    CubeFace(6, Vec3(0f, 0f, -1f), Vec3(-1f, 0f, 0f), Vec3(0f, 1f, 0f)), // Back
+    CubeFace(2, Vec3(0f, -1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f)),  // Top
+    CubeFace(5, Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, -1f)),  // Bottom
+    CubeFace(3, Vec3(1f, 0f, 0f), Vec3(0f, 0f, -1f), Vec3(0f, 1f, 0f)),  // Right
+    CubeFace(4, Vec3(-1f, 0f, 0f), Vec3(0f, 0f, 1f), Vec3(0f, 1f, 0f))   // Left
+)
+
+private fun targetAnglesForValue(value: Int): Pair<Float, Float> = when (value.coerceIn(1, 6)) {
+    1 -> 0f to 0f
+    2 -> -90f to 0f
+    3 -> 0f to -90f
+    4 -> 0f to 90f
+    5 -> 90f to 0f
+    else -> 0f to 180f
+}
+
+private fun rotateVec(v: Vec3, rxDeg: Float, ryDeg: Float, rzDeg: Float): Vec3 {
+    val rx = Math.toRadians(rxDeg.toDouble()).toFloat()
+    val ry = Math.toRadians(ryDeg.toDouble()).toFloat()
+    val rz = Math.toRadians(rzDeg.toDouble()).toFloat()
+    // X
+    val y1 = v.y * kotlin.math.cos(rx) - v.z * kotlin.math.sin(rx)
+    val z1 = v.y * kotlin.math.sin(rx) + v.z * kotlin.math.cos(rx)
+    // Y
+    val x2 = v.x * kotlin.math.cos(ry) + z1 * kotlin.math.sin(ry)
+    val z2 = -v.x * kotlin.math.sin(ry) + z1 * kotlin.math.cos(ry)
+    // Z
+    val x3 = x2 * kotlin.math.cos(rz) - y1 * kotlin.math.sin(rz)
+    val y3 = x2 * kotlin.math.sin(rz) + y1 * kotlin.math.cos(rz)
+    return Vec3(x3, y3, z2)
+}
+
+@Composable
+fun Die3DCube(
+    value: Int,
+    size: Dp,
+    skin: DiceSkin,
+    isRolling: Boolean,
+    dieSeed: Int = 1, // pass 1 for die1, -1 for die2 so they tumble oppositely
+    modifier: Modifier = Modifier
+) {
+    val progress = remember { Animatable(1f) }
+    LaunchedEffect(isRolling, value) {
+        if (isRolling) {
+            progress.snapTo(0f)
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 680, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+            )
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+
+    val t = progress.value
+    val (goalRx, goalRy) = targetAnglesForValue(value)
+    // Spin 2 full revolutions into the exact rolled face
+    val curRx = goalRx - (1f - t) * 720f * dieSeed
+    val curRy = goalRy - (1f - t) * 540f * dieSeed
+    val curRz = (1f - t) * 360f * dieSeed + (if (dieSeed > 0) -6f else 7f)
+    // Damped multi-bounce arc
+    val bounce = if (t < 1f) abs(sin(t * Math.PI.toFloat() * 2.5f)) * (1f - t) else 0f
+
+    val (baseLight, baseDark, borderCol, pipCol) = when (skin) {
+        DiceSkin.IVORY_BONE -> Quad(Color(0xFFFFFAF0), Color(0xFFD2C0A0), Color(0xFF7D6344), Color(0xFF2B1C10))
+        DiceSkin.GLOWING_JADE -> Quad(Color(0xFF56F2A6), Color(0xFF0E683F), Color(0xFFA7FFEB), Color(0xFFE8FFF8))
+        DiceSkin.MOLTEN_OBSIDIAN -> Quad(Color(0xFF453A3E), Color(0xFF140E10), Color(0xFFFF6E24), Color(0xFFFFC14D))
+        DiceSkin.SUN_GOLD -> Quad(Color(0xFFFFF0A6), Color(0xFFB57B14), Color(0xFFFFF6CC), Color(0xFF1565C0))
+    }
+
+    Canvas(modifier = modifier.size(size)) {
+        val cx = this.size.width * 0.5f
+        val cy = this.size.height * 0.52f - bounce * this.size.height * 0.28f
+        val half = this.size.width * 0.30f
+        val focal = 4.2f
+        val lightDir = Vec3(-0.35f, -0.55f, 0.75f)
+
+        // Dynamic felt contact shadow (shrinks & softens as cube bounces upward)
+        val shadowScale = (1f - bounce * 0.45f).coerceIn(0.45f, 1f)
+        drawOval(
+            color = Color.Black.copy(alpha = 0.42f * shadowScale),
+            topLeft = Offset(cx - half * 1.15f * shadowScale, this.size.height * 0.76f),
+            size = Size(half * 2.3f * shadowScale, half * 0.65f * shadowScale)
+        )
+
+        fun transform(p: Vec3): Vec3 {
+            // Rotate to rolled face, then apply subtle 3/4 isometric resting tilt
+            val oriented = rotateVec(p, curRx, curRy, 0f)
+            return rotateVec(oriented, -15f, 17f * dieSeed, curRz)
+        }
+
+        fun project(p: Vec3): Offset {
+            val scale = focal / (focal - p.z)
+            return Offset(cx + p.x * half * scale, cy + p.y * half * scale)
+        }
+
+        // Back-face cull & sort visible faces back-to-front
+        val visibleFaces = DIE_FACES.map { face ->
+            val rn = transform(face.n)
+            val ru = transform(face.u)
+            val rv = transform(face.v)
+            Triple(face, rn, ru to rv)
+        }.filter { it.second.z > 0.02f }
+            .sortedBy { it.second.z }
+
+        visibleFaces.forEach { (face, rn, axes) ->
+            val (ru, rv) = axes
+            val c0 = Vec3(rn.x - ru.x - rv.x, rn.y - ru.y - rv.y, rn.z - ru.z - rv.z)
+            val c1 = Vec3(rn.x + ru.x - rv.x, rn.y + ru.y - rv.y, rn.z + ru.z - rv.z)
+            val c2 = Vec3(rn.x + ru.x + rv.x, rn.y + ru.y + rv.y, rn.z + ru.z + rv.z)
+            val c3 = Vec3(rn.x - ru.x + rv.x, rn.y - ru.y + rv.y, rn.z - ru.z + rv.z)
+
+            val p0 = project(c0); val p1 = project(c1); val p2 = project(c2); val p3 = project(c3)
+            val facePath = Path().apply {
+                moveTo(p0.x, p0.y); lineTo(p1.x, p1.y); lineTo(p2.x, p2.y); lineTo(p3.x, p3.y); close()
+            }
+
+            // Directional shading gives instant 3D depth across visible faces
+            val ndl = (rn.x * lightDir.x + rn.y * lightDir.y + rn.z * lightDir.z).coerceIn(0f, 1f)
+            val shade = 0.48f + 0.52f * ndl
+            val shadedColor = Color(
+                red = (baseDark.red + (baseLight.red - baseDark.red) * shade).coerceIn(0f, 1f),
+                green = (baseDark.green + (baseLight.green - baseDark.green) * shade).coerceIn(0f, 1f),
+                blue = (baseDark.blue + (baseLight.blue - baseDark.blue) * shade).coerceIn(0f, 1f),
+                alpha = 1f
+            )
+            drawPath(facePath, color = shadedColor)
+            drawPath(facePath, color = borderCol, style = Stroke(width = 1.4.dp.toPx(), join = androidx.compose.ui.graphics.StrokeJoin.Round))
+
+            // Draw foreshortened 3D pips on this face
+            val pipCoords = when (face.value) {
+                1 -> listOf(0f to 0f)
+                2 -> listOf(-0.48f to -0.48f, 0.48f to 0.48f)
+                3 -> listOf(-0.48f to -0.48f, 0f to 0f, 0.48f to 0.48f)
+                4 -> listOf(-0.48f to -0.48f, 0.48f to -0.48f, -0.48f to 0.48f, 0.48f to 0.48f)
+                5 -> listOf(-0.48f to -0.48f, 0.48f to -0.48f, 0f to 0f, -0.48f to 0.48f, 0.48f to 0.48f)
+                else -> listOf(-0.48f to -0.48f, 0.48f to -0.48f, -0.48f to 0f, 0.48f to 0f, -0.48f to 0.48f, 0.48f to 0.48f)
+            }
+            val pipBaseR = this.size.width * 0.056f * (0.65f + 0.35f * rn.z)
+            pipCoords.forEach { (px, py) ->
+                val p3d = Vec3(rn.x + ru.x * px + rv.x * py, rn.y + ru.y * px + rv.y * py, rn.z + ru.z * px + rv.z * py)
+                val center2d = project(p3d)
+                drawCircle(color = pipCol.copy(alpha = 0.92f), radius = pipBaseR, center = center2d)
+            }
+        }
+    }
+}
+
+private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+(Note: in GameViewModel.rollDice(), set die1/die2 to the rolled outcome at the start of isDiceRolling = true instead of cycling random numbers during the tumble — Die3DCube already tumbles through all 6 real faces and lands cleanly on die1/die2!)
+
+2. Bugs & Fixes Not Applied Correctly in the New Code
+CRITICAL: Site-exclusive cards are silently skipped in Sprint 50 (and often in Full 100) (BoardGenerator.kt:36-43)
+
+BoardGenerator places each site's exclusive Red and Green cards at redIds[redIds.lastIndex] (index 32) and greenIds[greenIds.lastIndex] (index 32).
+
+Because campGates (25, 50, 75) overwrite 3 tiles with TileType.CAMP, rCursor and gCursor often stop at 31 or 32 on Full 100 — and on Sprint 50, they only reach ~16. That means site-exclusive cards NEVER appear in Sprint 50, and frequently miss in Full 100.
+
+Fix: Insert site-exclusive IDs near the front of the shuffled list instead of lastIndex, e.g. redIds[random.nextInt(3, minOf(14, redIds.size))] = excl.id.
+
+Idle 60/120fps GPU/Battery drain in WoodenDiceTray (DiceTray.kt:71-77)
+
+rememberInfiniteTransition (spinPhase) runs continuously even when isRolling == false and !isSettledDoubles. In a 6-player Tabletop game, 6 separate WoodenDiceTray instances are ticking an infinite animation every single frame on screen.
+
+Replacing it with the one-shot Animatable in Die3DCube (and only running the doubles sparkle rememberInfiniteTransition inside if (isSettledDoubles)) eliminates all idle frame drain.
+
+PHANTOM_DICE miss + CONFUSED halves the penalty (GameEngine.kt:173-177)
+
+If a player misses PHANTOM_DICE (move = -2) while CONFUSED, move = -move.coerceAtLeast(1) clamps -2 to 1 and negates it to -1 instead of keeping -2. Change that line to if (move > 0) move = -move.
+
+Milestone Gate teleport skip (GameEngine.kt:checkMilestoneGateCrossing)
+
+gateTiles.firstOrNull { newTileIndex >= it && it !in state.claimedGates } only claims one gate per check. If a Blue wildcard (SWAP_LEADER or TELEPORT_RANDOM) jumps a player past two unclaimed gates at once (e.g. from tile #18 to #55), Gate #50 stays unclaimed until someone else crosses it later. Loop over all newly crossed unclaimed gates (.filter { ... }) instead of firstOrNull.
+
+Release-build checklist still open in app/build.gradle.kts
+
+applicationId = "com.aistudio.emeraldwilds.kqrxvm" is still the placeholder ID — swap it to your final Play Store package name before your first Play Console upload.
+
+isShrinkResources = true is active in release. Double-check that you have app/src/main/res/raw/keep.xml (tools:keep="@raw/*") or direct R.raw.* references in SynthesizedAudioEngine.kt so release builds don't strip your music/SFX files.
+
+3. Next High-Impact Polish Opportunities
+Give TabletopPlayerStation a larger active dice zone: On 4–6 player Tabletop screens, dieSize inside each station is fairly small (~34dp). Scaling the active player's Die3DCube up ~1.25× during their tumble (or popping a brief centered 3D dice roll overlay rotated toward the active player's edge) makes the 3D cube shine even on smaller phones.
+

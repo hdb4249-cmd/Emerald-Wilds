@@ -634,6 +634,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val playerIdx = current.gameState.activePlayerIndex
         turnAnimJob?.cancel()
         turnAnimJob = viewModelScope.launch {
+            val outcome = GameEngine.calculateRoll(actor)
             _uiState.update {
                 it.copy(
                     isDiceRolling = true,
@@ -641,8 +642,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     trailTiles = emptyList(),
                     targetBeaconTile = null,
                     gameState = it.gameState.copy(
-                        turnPhase = TurnPhase.ROLLING,
+                        die1 = outcome.die1,
+                        die2 = outcome.die2,
+                        lastRollTotal = 0,
                         lastRollNote = "",
+                        turnPhase = TurnPhase.ROLLING,
                         statusBanner = "${actor.name} is rolling the dice..."
                     )
                 )
@@ -650,22 +654,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             audio.playSfx("dice_shake")
             audio.haptic(strong = false)
 
-            // Decelerating tumble sequence mimicking ivory dice settling on felt (~890ms at 1x)
-            val tumbleDelays = listOf(55L, 58L, 62L, 68L, 76L, 86L, 98L, 112L, 128L, 145L)
-            val isSlowed = actor.hasStatus(StatusType.SLOWED)
-            tumbleDelays.forEach { stepMs ->
-                delay(scaled(stepMs))
-                _uiState.update { st ->
-                    st.copy(
-                        gameState = st.gameState.copy(
-                            die1 = Random.nextInt(1, 7),
-                            die2 = if (isSlowed) 0 else Random.nextInt(1, 7)
-                        )
-                    )
-                }
-            }
+            // Wait for Die3DCube's one-shot 680ms 3D tumble + damped multi-bounce settle
+            delay(scaled(700L))
 
-            val outcome = GameEngine.calculateRoll(actor)
             audio.playSfx("dice_land")
             audio.haptic(strong = true)
 

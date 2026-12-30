@@ -35,12 +35,18 @@ object BoardGenerator {
         val greenIds = TileEventRegistry.GREEN_EVENTS.shuffled(random).map { it.id }.toMutableList()
         val blueIds = TileEventRegistry.BLUE_EVENTS.shuffled(random).map { it.id }.toMutableList()
 
-        // Fold site-exclusive Red & Green events cleanly into zone 2–4 slots
+        // Fold site-exclusive Red & Green events near the front so they appear in BOTH Sprint 50 and Full 100!
         val siteExclusives = TileEventRegistry.SITE_EXCLUSIVE_EVENTS.filter { it.siteExclusiveId == site.id }
         siteExclusives.forEach { excl ->
             when (excl.color) {
-                TileType.RED -> if (redIds.isNotEmpty()) redIds[redIds.lastIndex] = excl.id
-                TileType.GREEN -> if (greenIds.isNotEmpty()) greenIds[greenIds.lastIndex] = excl.id
+                TileType.RED -> if (redIds.size > 3) {
+                    val slot = random.nextInt(3, minOf(14, redIds.size))
+                    redIds[slot] = excl.id
+                }
+                TileType.GREEN -> if (greenIds.size > 3) {
+                    val slot = random.nextInt(3, minOf(14, greenIds.size))
+                    greenIds[slot] = excl.id
+                }
                 else -> Unit
             }
         }

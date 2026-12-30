@@ -1,13 +1,12 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -30,13 +29,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -51,16 +50,86 @@ import com.example.R
 import com.example.domain.model.DiceSkin
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CarvedBronze
-import com.example.ui.theme.IvoryBone
-import com.example.ui.theme.IvoryShadow
 import com.example.ui.theme.MahoganyDark
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 
+private data class Vec3(val x: Float, val y: Float, val z: Float)
+private data class CubeFace(val value: Int, val n: Vec3, val u: Vec3, val v: Vec3)
+private data class DieSkinPalette(
+    val baseLight: Color,
+    val baseDark: Color,
+    val border: Color,
+    val pip: Color
+)
+
+// Standard opposite-7 die layout: 1↔6, 2↔5, 3↔4
+private val DIE_FACES = listOf(
+    CubeFace(1, Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f)),   // Front
+    CubeFace(6, Vec3(0f, 0f, -1f), Vec3(-1f, 0f, 0f), Vec3(0f, 1f, 0f)), // Back
+    CubeFace(2, Vec3(0f, -1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f)),  // Top
+    CubeFace(5, Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, -1f)),  // Bottom
+    CubeFace(3, Vec3(1f, 0f, 0f), Vec3(0f, 0f, -1f), Vec3(0f, 1f, 0f)),  // Right
+    CubeFace(4, Vec3(-1f, 0f, 0f), Vec3(0f, 0f, 1f), Vec3(0f, 1f, 0f))   // Left
+)
+
+private fun targetAnglesForValue(value: Int): Pair<Float, Float> = when (value.coerceIn(1, 6)) {
+    1 -> 0f to 0f
+    2 -> -90f to 0f
+    3 -> 0f to -90f
+    4 -> 0f to 90f
+    5 -> 90f to 0f
+    else -> 0f to 180f
+}
+
+private fun rotateVec(v: Vec3, rxDeg: Float, ryDeg: Float, rzDeg: Float): Vec3 {
+    val rx = Math.toRadians(rxDeg.toDouble()).toFloat()
+    val ry = Math.toRadians(ryDeg.toDouble()).toFloat()
+    val rz = Math.toRadians(rzDeg.toDouble()).toFloat()
+    // X
+    val y1 = v.y * cos(rx) - v.z * sin(rx)
+    val z1 = v.y * sin(rx) + v.z * cos(rx)
+    // Y
+    val x2 = v.x * cos(ry) + z1 * sin(ry)
+    val z2 = -v.x * sin(ry) + z1 * cos(ry)
+    // Z
+    val x3 = x2 * cos(rz) - y1 * sin(rz)
+    val y3 = x2 * sin(rz) + y1 * cos(rz)
+    return Vec3(x3, y3, z2)
+}
+
+private fun skinPalette(skin: DiceSkin): DieSkinPalette = when (skin) {
+    DiceSkin.IVORY_BONE -> DieSkinPalette(
+        baseLight = Color(0xFFFFFAF0),
+        baseDark = Color(0xFFD2C0A0),
+        border = Color(0xFF7D6344),
+        pip = Color(0xFF2B1C10)
+    )
+    DiceSkin.GLOWING_JADE -> DieSkinPalette(
+        baseLight = Color(0xFF56F2A6),
+        baseDark = Color(0xFF0E683F),
+        border = Color(0xFFA7FFEB),
+        pip = Color(0xFFE8FFF8)
+    )
+    DiceSkin.MOLTEN_OBSIDIAN -> DieSkinPalette(
+        baseLight = Color(0xFF4B3D42),
+        baseDark = Color(0xFF140E10),
+        border = Color(0xFFFF6E24),
+        pip = Color(0xFFFFC14D)
+    )
+    DiceSkin.SUN_GOLD -> DieSkinPalette(
+        baseLight = Color(0xFFFFF0A6),
+        baseDark = Color(0xFFB57B14),
+        border = Color(0xFFFFF6CC),
+        pip = Color(0xFF1565C0)
+    )
+}
+
 /**
- * Carved mahogany wooden dice tray with real 3D tumbling dice (rotationX/Y/Z + cameraDistance),
- * cup-shake jitter, dynamic felt contact shadow, squash-and-stretch settle bounce,
- * and 4 unlockable Dice Skins (Ivory Bone, Glowing Jade, Molten Obsidian, Sun-Gold Filigree).
+ * Carved mahogany wooden dice tray containing true 6-faced 3D projected cubes (`Die3DCube`).
+ * Runs ZERO idle animation frames when settled — only one-shot tumble animations while rolling
+ * and an optional mounted `DoublesSparkleOverlay` when a settled doubles roll is showing.
  */
 @Composable
 fun WoodenDiceTray(
@@ -70,49 +139,33 @@ fun WoodenDiceTray(
     enabled: Boolean,
     onRollClick: () -> Unit,
     modifier: Modifier = Modifier,
-    dieSize: Dp = 34.dp,
+    dieSize: Dp = 36.dp,
     lastRollTotal: Int = 0,
     skin: DiceSkin = DiceSkin.IVORY_BONE
 ) {
     val density = LocalDensity.current
-    val infinite = rememberInfiniteTransition(label = "dice_tumble_loop")
-    val spinPhase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Restart),
-        label = "spin_phase"
-    )
-
-    // Spring squash & bounce settle impulse when rolling stops
-    val settleBounce = remember { Animatable(0f) }
+    val trayShake = remember { Animatable(1f) }
     LaunchedEffect(isRolling) {
-        if (!isRolling) {
-            settleBounce.snapTo(1f)
-            settleBounce.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
+        if (isRolling) {
+            trayShake.snapTo(0f)
+            trayShake.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing)
             )
         } else {
-            settleBounce.snapTo(0f)
+            trayShake.snapTo(1f)
         }
     }
 
+    val shakeT = trayShake.value
+    val shakeAmp = if (isRolling && shakeT < 1f) (1f - shakeT) else 0f
     val twoPi = (Math.PI * 2.0).toFloat()
-    val cupShakeX = if (isRolling) sin(spinPhase * twoPi * 3f) * 3.5f else 0f
-    val cupShakeRot = if (isRolling) sin(spinPhase * twoPi * 2f) * 1.4f else 0f
+    val cupShakeX = sin(shakeT * twoPi * 4f) * 3.2f * shakeAmp
+    val cupShakeRot = sin(shakeT * twoPi * 3f) * 1.4f * shakeAmp
 
-    val die1RotX = if (isRolling) spinPhase * 720f else 0f
-    val die1RotY = if (isRolling) spinPhase * 360f + 40f else 0f
-    val die1RotZ = if (isRolling) -180f + spinPhase * 360f else -6f
-    val die1Lift = if (isRolling) -abs(sin(spinPhase * twoPi)) * 12f else -settleBounce.value * 4f
-
-    val die2RotX = if (isRolling) -spinPhase * 720f else 0f
-    val die2RotY = if (isRolling) -spinPhase * 360f - 30f else 0f
-    val die2RotZ = if (isRolling) 180f - spinPhase * 360f else 8f
-    val die2Lift = if (isRolling) -abs(sin((spinPhase + 0.35f) * twoPi)) * 12f else -settleBounce.value * 4f
-
-    val squash = settleBounce.value * 0.14f
     val trayShape = RoundedCornerShape(12.dp)
+    val isSettledDoubles = !isRolling && lastRollTotal != 0 && die2 > 0 && die1 == die2
+
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -133,36 +186,28 @@ fun WoodenDiceTray(
             modifier = Modifier.fillMaxSize()
         )
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (dieSize >= 34.dp) 6.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TumblingDieSlot(
+            Die3DCube(
                 value = die1.coerceIn(1, 6),
                 size = dieSize,
                 skin = skin,
-                liftDp = die1Lift,
-                rotX = die1RotX,
-                rotY = die1RotY,
-                rotZ = die1RotZ,
-                scaleX = if (isRolling) 1.08f else 1f + squash,
-                scaleY = if (isRolling) 1.08f else 1f - squash
+                isRolling = isRolling,
+                dieSeed = 1
             )
             if (die2 > 0) {
-                TumblingDieSlot(
+                Die3DCube(
                     value = die2.coerceIn(1, 6),
                     size = dieSize,
                     skin = skin,
-                    liftDp = die2Lift,
-                    rotX = die2RotX,
-                    rotY = die2RotY,
-                    rotZ = die2RotZ,
-                    scaleX = if (isRolling) 1.08f else 1f + squash,
-                    scaleY = if (isRolling) 1.08f else 1f - squash
+                    isRolling = isRolling,
+                    dieSeed = -1
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .size(dieSize)
+                        .size(dieSize * 0.86f)
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color.Black.copy(alpha = 0.45f))
                         .border(1.dp, Color(0xFFFFD9A0).copy(alpha = 0.6f), RoundedCornerShape(8.dp)),
@@ -170,73 +215,28 @@ fun WoodenDiceTray(
                 ) {
                     Text(
                         text = "1 DIE",
-                        fontSize = 8.sp,
+                        fontSize = 7.5.sp,
                         color = Color(0xFFFFD9A0),
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
             }
         }
-        // Doubles celebration: gold sparkle ring + crisp DOUBLES! micro-tag
-        val isSettledDoubles = !isRolling && lastRollTotal != 0 && die2 > 0 && die1 == die2
+
+        // Only mount the infinite sparkle transition while settled doubles are displayed
         if (isSettledDoubles) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = (minOf(size.width, size.height) * 0.42f) + sin(spinPhase * twoPi) * 2.5f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(BrightGold.copy(alpha = 0.28f), BrightGold.copy(alpha = 0.0f)),
-                        center = center,
-                        radius = r * 1.35f
-                    ),
-                    radius = r * 1.35f,
-                    center = center
-                )
-                drawCircle(
-                    color = BrightGold.copy(alpha = 0.72f),
-                    radius = r,
-                    center = center,
-                    style = Stroke(width = 1.6.dp.toPx())
-                )
-                // Four tiny orbiting sparkle dots
-                for (i in 0 until 4) {
-                    val ang = spinPhase * twoPi + i * (Math.PI.toFloat() / 2f)
-                    val sx = center.x + kotlin.math.cos(ang) * r
-                    val sy = center.y + sin(ang) * r
-                    drawCircle(
-                        color = Color(0xFFFFF5CC),
-                        radius = 2.dp.toPx(),
-                        center = Offset(sx, sy)
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 2.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF4A3306).copy(alpha = 0.94f))
-                    .border(1.dp, BrightGold, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
-            ) {
-                Text(
-                    text = "DOUBLES!",
-                    fontSize = 7.sp,
-                    color = BrightGold,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.6.sp
-                )
-            }
+            DoublesSparkleOverlay(modifier = Modifier.fillMaxSize())
         }
+
         // Subtle total pill in bottom-right when settled
         if (!isRolling && lastRollTotal != 0) {
-            val isDoubles = die2 > 0 && die1 == die2
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(3.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(MahoganyDark.copy(alpha = 0.90f))
-                    .border(0.8.dp, if (isDoubles) BrightGold else CarvedBronze, RoundedCornerShape(6.dp))
+                    .border(0.8.dp, if (isSettledDoubles) BrightGold else CarvedBronze, RoundedCornerShape(6.dp))
                     .padding(horizontal = 4.dp, vertical = 1.dp)
             ) {
                 Text(
@@ -251,54 +251,232 @@ fun WoodenDiceTray(
 }
 
 @Composable
-private fun TumblingDieSlot(
-    value: Int,
-    size: Dp,
-    skin: DiceSkin,
-    liftDp: Float,
-    rotX: Float,
-    rotY: Float,
-    rotZ: Float,
-    scaleX: Float,
-    scaleY: Float
-) {
-    val density = LocalDensity.current
-    val shadowFactor = (1f + liftDp / 24f).coerceIn(0.45f, 1.0f)
-    Box(
-        modifier = Modifier.size(size),
-        contentAlignment = Alignment.Center
-    ) {
-        // Grounded felt contact shadow shrinks as die bounces upward
+private fun DoublesSparkleOverlay(modifier: Modifier = Modifier) {
+    val infinite = rememberInfiniteTransition(label = "doubles_sparkle")
+    val spin by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
+        label = "doubles_spin"
+    )
+    val twoPi = (Math.PI * 2.0).toFloat()
+
+    Box(modifier = modifier) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawOval(
-                color = Color.Black.copy(alpha = 0.42f * shadowFactor),
-                topLeft = Offset(
-                    this.size.width * (0.5f - 0.40f * shadowFactor),
-                    this.size.height * 0.72f
+            val r = (minOf(size.width, size.height) * 0.42f) + sin(spin * twoPi) * 2.2f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(BrightGold.copy(alpha = 0.28f), BrightGold.copy(alpha = 0.0f)),
+                    center = center,
+                    radius = r * 1.35f
                 ),
-                size = Size(
-                    this.size.width * 0.80f * shadowFactor,
-                    this.size.height * 0.24f * shadowFactor
+                radius = r * 1.35f,
+                center = center
+            )
+            drawCircle(
+                color = BrightGold.copy(alpha = 0.72f),
+                radius = r,
+                center = center,
+                style = Stroke(width = 1.6.dp.toPx())
+            )
+            for (i in 0 until 4) {
+                val ang = spin * twoPi + i * (Math.PI.toFloat() / 2f)
+                val sx = center.x + cos(ang) * r
+                val sy = center.y + sin(ang) * r
+                drawCircle(
+                    color = Color(0xFFFFF5CC),
+                    radius = 2.dp.toPx(),
+                    center = Offset(sx, sy)
                 )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 2.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF4A3306).copy(alpha = 0.94f))
+                .border(1.dp, BrightGold, RoundedCornerShape(6.dp))
+                .padding(horizontal = 5.dp, vertical = 1.dp)
+        ) {
+            Text(
+                text = "DOUBLES!",
+                fontSize = 7.sp,
+                color = BrightGold,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.6.sp
             )
         }
-        IvoryDieFace(
-            value = value,
-            size = size,
-            skin = skin,
-            modifier = Modifier.graphicsLayer {
-                translationY = liftDp * density.density
-                rotationX = rotX
-                rotationY = rotY
-                rotationZ = rotZ
-                this.scaleX = scaleX
-                this.scaleY = scaleY
-                cameraDistance = 12f * density.density
-            }
-        )
     }
 }
 
+/**
+ * True 6-faced 3D projected cube rendered on Canvas with back-face culling, depth sorting,
+ * directional Lambertian shading, foreshortened pips, skin details, and dynamic contact shadow.
+ * Driven by a one-shot Animatable so resting dice consume zero idle GPU/CPU frames.
+ */
+@Composable
+fun Die3DCube(
+    value: Int,
+    size: Dp,
+    skin: DiceSkin,
+    isRolling: Boolean,
+    dieSeed: Int = 1,
+    modifier: Modifier = Modifier
+) {
+    val progress = remember { Animatable(1f) }
+    LaunchedEffect(isRolling) {
+        if (isRolling) {
+            progress.snapTo(0f)
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing)
+            )
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+
+    val t = progress.value
+    val (goalRx, goalRy) = targetAnglesForValue(value)
+    val curRx = goalRx - (1f - t) * 720f * dieSeed
+    val curRy = goalRy - (1f - t) * 540f * dieSeed
+    val curRz = (1f - t) * 360f * dieSeed + (if (dieSeed > 0) -6f else 7f)
+    val bounce = if (t < 1f) abs(sin(t * Math.PI.toFloat() * 2.5f)) * (1f - t) else 0f
+    val palette = skinPalette(skin)
+
+    Canvas(modifier = modifier.size(size)) {
+        val cx = this.size.width * 0.5f
+        val cy = this.size.height * 0.52f - bounce * this.size.height * 0.28f
+        val half = this.size.width * 0.30f
+        val focal = 4.2f
+        val lightDir = Vec3(-0.35f, -0.55f, 0.75f)
+
+        // Dynamic felt contact shadow (shrinks & softens as cube bounces upward)
+        val shadowScale = (1f - bounce * 0.45f).coerceIn(0.45f, 1f)
+        drawOval(
+            color = Color.Black.copy(alpha = 0.42f * shadowScale),
+            topLeft = Offset(cx - half * 1.15f * shadowScale, this.size.height * 0.76f),
+            size = Size(half * 2.3f * shadowScale, half * 0.65f * shadowScale)
+        )
+
+        fun transform(p: Vec3): Vec3 {
+            // Rotate to rolled face, then apply subtle 3/4 isometric resting tilt
+            val oriented = rotateVec(p, curRx, curRy, 0f)
+            return rotateVec(oriented, -15f, 17f * dieSeed, curRz)
+        }
+
+        fun project(p: Vec3): Offset {
+            val scale = focal / (focal - p.z)
+            return Offset(cx + p.x * half * scale, cy + p.y * half * scale)
+        }
+
+        val visibleFaces = DIE_FACES.map { face ->
+            val rn = transform(face.n)
+            val ru = transform(face.u)
+            val rv = transform(face.v)
+            Triple(face, rn, ru to rv)
+        }.filter { it.second.z > 0.02f }
+            .sortedBy { it.second.z }
+
+        val strokeWidthPx = (this.size.width * 0.036f).coerceIn(0.9.dp.toPx(), 1.8.dp.toPx())
+
+        visibleFaces.forEach { (face, rn, axes) ->
+            val (ru, rv) = axes
+            val c0 = Vec3(rn.x - ru.x - rv.x, rn.y - ru.y - rv.y, rn.z - ru.z - rv.z)
+            val c1 = Vec3(rn.x + ru.x - rv.x, rn.y + ru.y - rv.y, rn.z + ru.z - rv.z)
+            val c2 = Vec3(rn.x + ru.x + rv.x, rn.y + ru.y + rv.y, rn.z + ru.z + rv.z)
+            val c3 = Vec3(rn.x - ru.x + rv.x, rn.y - ru.y + rv.y, rn.z - ru.z + rv.z)
+
+            val p0 = project(c0)
+            val p1 = project(c1)
+            val p2 = project(c2)
+            val p3 = project(c3)
+            val facePath = Path().apply {
+                moveTo(p0.x, p0.y)
+                lineTo(p1.x, p1.y)
+                lineTo(p2.x, p2.y)
+                lineTo(p3.x, p3.y)
+                close()
+            }
+
+            // Directional Lambertian lighting for instant chunky 3D depth
+            val ndl = (rn.x * lightDir.x + rn.y * lightDir.y + rn.z * lightDir.z).coerceIn(0f, 1f)
+            val shade = 0.44f + 0.56f * ndl
+            val shadedColor = Color(
+                red = (palette.baseDark.red + (palette.baseLight.red - palette.baseDark.red) * shade).coerceIn(0f, 1f),
+                green = (palette.baseDark.green + (palette.baseLight.green - palette.baseDark.green) * shade).coerceIn(0f, 1f),
+                blue = (palette.baseDark.blue + (palette.baseLight.blue - palette.baseDark.blue) * shade).coerceIn(0f, 1f),
+                alpha = 1f
+            )
+            drawPath(facePath, color = shadedColor)
+
+            // Skin-specific surface texture projected onto each visible 3D face
+            when (skin) {
+                DiceSkin.GLOWING_JADE -> {
+                    val i0 = project(Vec3(rn.x - ru.x * 0.72f - rv.x * 0.72f, rn.y - ru.y * 0.72f - rv.y * 0.72f, rn.z - ru.z * 0.72f - rv.z * 0.72f))
+                    val i1 = project(Vec3(rn.x + ru.x * 0.72f - rv.x * 0.72f, rn.y + ru.y * 0.72f - rv.y * 0.72f, rn.z + ru.z * 0.72f - rv.z * 0.72f))
+                    val i2 = project(Vec3(rn.x + ru.x * 0.72f + rv.x * 0.72f, rn.y + ru.y * 0.72f + rv.y * 0.72f, rn.z + ru.z * 0.72f + rv.z * 0.72f))
+                    val i3 = project(Vec3(rn.x - ru.x * 0.72f + rv.x * 0.72f, rn.y - ru.y * 0.72f + rv.y * 0.72f, rn.z - ru.z * 0.72f + rv.z * 0.72f))
+                    val inner = Path().apply {
+                        moveTo(i0.x, i0.y); lineTo(i1.x, i1.y); lineTo(i2.x, i2.y); lineTo(i3.x, i3.y); close()
+                    }
+                    drawPath(inner, color = Color(0xFFB9F6CA).copy(alpha = 0.22f * shade))
+                }
+                DiceSkin.MOLTEN_OBSIDIAN -> {
+                    val vA = project(Vec3(rn.x - ru.x * 0.78f - rv.x * 0.15f, rn.y - ru.y * 0.78f - rv.y * 0.15f, rn.z - ru.z * 0.78f - rv.z * 0.15f))
+                    val vB = project(Vec3(rn.x + ru.x * 0.06f + rv.x * 0.14f, rn.y + ru.y * 0.06f + rv.y * 0.14f, rn.z + ru.z * 0.06f + rv.z * 0.14f))
+                    val vC = project(Vec3(rn.x + ru.x * 0.75f - rv.x * 0.36f, rn.y + ru.y * 0.75f - rv.y * 0.36f, rn.z + ru.z * 0.75f - rv.z * 0.36f))
+                    val vein = Path().apply { moveTo(vA.x, vA.y); lineTo(vB.x, vB.y); lineTo(vC.x, vC.y) }
+                    drawPath(vein, color = Color(0xFFFF5722).copy(alpha = 0.72f), style = Stroke(width = strokeWidthPx * 1.1f, cap = StrokeCap.Round))
+                    drawPath(vein, color = Color(0xFFFFD54F).copy(alpha = 0.78f), style = Stroke(width = strokeWidthPx * 0.45f, cap = StrokeCap.Round))
+                }
+                DiceSkin.SUN_GOLD -> {
+                    val i0 = project(Vec3(rn.x - ru.x * 0.78f - rv.x * 0.78f, rn.y - ru.y * 0.78f - rv.y * 0.78f, rn.z - ru.z * 0.78f - rv.z * 0.78f))
+                    val i1 = project(Vec3(rn.x + ru.x * 0.78f - rv.x * 0.78f, rn.y + ru.y * 0.78f - rv.y * 0.78f, rn.z + ru.z * 0.78f - rv.z * 0.78f))
+                    val i2 = project(Vec3(rn.x + ru.x * 0.78f + rv.x * 0.78f, rn.y + ru.y * 0.78f + rv.y * 0.78f, rn.z + ru.z * 0.78f + rv.z * 0.78f))
+                    val i3 = project(Vec3(rn.x - ru.x * 0.78f + rv.x * 0.78f, rn.y - ru.y * 0.78f + rv.y * 0.78f, rn.z - ru.z * 0.78f + rv.z * 0.78f))
+                    val filigree = Path().apply {
+                        moveTo(i0.x, i0.y); lineTo(i1.x, i1.y); lineTo(i2.x, i2.y); lineTo(i3.x, i3.y); close()
+                    }
+                    drawPath(filigree, color = Color(0xFFFFF8D6).copy(alpha = 0.50f), style = Stroke(width = strokeWidthPx * 0.65f, join = StrokeJoin.Round))
+                }
+                DiceSkin.IVORY_BONE -> Unit
+            }
+
+            drawPath(
+                facePath,
+                color = palette.border,
+                style = Stroke(width = strokeWidthPx, join = StrokeJoin.Round)
+            )
+
+            // Draw foreshortened 3D pips on this face's (u, v) plane
+            val pipCoords = when (face.value) {
+                1 -> listOf(0f to 0f)
+                2 -> listOf(-0.48f to -0.48f, 0.48f to 0.48f)
+                3 -> listOf(-0.48f to -0.48f, 0f to 0f, 0.48f to 0.48f)
+                4 -> listOf(-0.48f to -0.48f, 0.48f to -0.48f, -0.48f to 0.48f, 0.48f to 0.48f)
+                5 -> listOf(-0.48f to -0.48f, 0.48f to -0.48f, 0f to 0f, -0.48f to 0.48f, 0.48f to 0.48f)
+                else -> listOf(-0.48f to -0.48f, 0.48f to -0.48f, -0.48f to 0f, 0.48f to 0f, -0.48f to 0.48f, 0.48f to 0.48f)
+            }
+            val pipBaseR = this.size.width * 0.056f * (0.65f + 0.35f * rn.z)
+            pipCoords.forEach { (px, py) ->
+                val p3d = Vec3(
+                    rn.x + ru.x * px + rv.x * py,
+                    rn.y + ru.y * px + rv.y * py,
+                    rn.z + ru.z * px + rv.z * py
+                )
+                val center2d = project(p3d)
+                if (skin != DiceSkin.IVORY_BONE) {
+                    drawCircle(color = palette.pip.copy(alpha = 0.28f), radius = pipBaseR * 1.4f, center = center2d)
+                }
+                drawCircle(color = palette.pip.copy(alpha = 0.94f), radius = pipBaseR, center = center2d)
+            }
+        }
+    }
+}
+
+/** Convenience wrapper so Vault previews and any callers render the true 3D resting cube. */
 @Composable
 fun IvoryDieFace(
     value: Int,
@@ -306,116 +484,12 @@ fun IvoryDieFace(
     modifier: Modifier = Modifier,
     skin: DiceSkin = DiceSkin.IVORY_BONE
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val r = CornerRadius(w * 0.2f, w * 0.2f)
-
-        // Subtle side bevel shadow
-        drawRoundRect(
-            color = Color.Black.copy(alpha = 0.35f),
-            topLeft = Offset(w * 0.06f, h * 0.08f),
-            size = Size(w * 0.92f, h * 0.92f),
-            cornerRadius = r
-        )
-
-        val bodyBrush: Brush
-        val borderColor: Color
-        val pipColor: Color
-        when (skin) {
-            DiceSkin.IVORY_BONE -> {
-                bodyBrush = Brush.linearGradient(listOf(Color(0xFFFFFAF0), IvoryBone, IvoryShadow))
-                borderColor = Color(0xFF8C7352)
-                pipColor = Color(0xFF2D1E12)
-            }
-            DiceSkin.GLOWING_JADE -> {
-                bodyBrush = Brush.linearGradient(listOf(Color(0xFF56F2A6), Color(0xFF159B5E), Color(0xFF0A4B2E)))
-                borderColor = Color(0xFFA7FFEB)
-                pipColor = Color(0xFFE0FFF5)
-            }
-            DiceSkin.MOLTEN_OBSIDIAN -> {
-                bodyBrush = Brush.linearGradient(listOf(Color(0xFF3E3538), Color(0xFF1B1517), Color(0xFF0E090B)))
-                borderColor = Color(0xFFFF6E24)
-                pipColor = Color(0xFFFFC14D)
-            }
-            DiceSkin.SUN_GOLD -> {
-                bodyBrush = Brush.linearGradient(listOf(Color(0xFFFFF0A6), Color(0xFFE5AC2E), Color(0xFF8A5908)))
-                borderColor = Color(0xFFFFF4C2)
-                pipColor = Color(0xFF1565C0)
-            }
-        }
-
-        // Die body
-        drawRoundRect(
-            brush = bodyBrush,
-            topLeft = Offset.Zero,
-            size = Size(w * 0.94f, h * 0.94f),
-            cornerRadius = r
-        )
-
-        // Skin-specific surface details
-        when (skin) {
-            DiceSkin.GLOWING_JADE -> {
-                // Inner glowing rune aura
-                drawRoundRect(
-                    color = Color(0xFFB9F6CA).copy(alpha = 0.22f),
-                    topLeft = Offset(w * 0.10f, h * 0.10f),
-                    size = Size(w * 0.74f, h * 0.74f),
-                    cornerRadius = CornerRadius(w * 0.14f, w * 0.14f)
-                )
-            }
-            DiceSkin.MOLTEN_OBSIDIAN -> {
-                // Jagged orange lava veins
-                val crack = Path().apply {
-                    moveTo(w * 0.08f, h * 0.30f)
-                    lineTo(w * 0.34f, h * 0.44f)
-                    lineTo(w * 0.56f, h * 0.38f)
-                    lineTo(w * 0.86f, h * 0.66f)
-                    moveTo(w * 0.56f, h * 0.38f)
-                    lineTo(w * 0.70f, h * 0.12f)
-                }
-                drawPath(crack, color = Color(0xFFFF5722).copy(alpha = 0.78f), style = Stroke(width = w * 0.06f, cap = StrokeCap.Round))
-                drawPath(crack, color = Color(0xFFFFD54F).copy(alpha = 0.85f), style = Stroke(width = w * 0.024f, cap = StrokeCap.Round))
-            }
-            DiceSkin.SUN_GOLD -> {
-                // Delicate filigree inner rim
-                drawRoundRect(
-                    color = Color(0xFFFFF8D6).copy(alpha = 0.55f),
-                    topLeft = Offset(w * 0.08f, h * 0.08f),
-                    size = Size(w * 0.78f, h * 0.78f),
-                    cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
-                    style = Stroke(width = w * 0.028f)
-                )
-            }
-            DiceSkin.IVORY_BONE -> Unit
-        }
-
-        drawRoundRect(
-            color = borderColor,
-            topLeft = Offset.Zero,
-            size = Size(w * 0.94f, h * 0.94f),
-            cornerRadius = r,
-            style = Stroke(width = w * 0.048f)
-        )
-
-        val pipRadius = w * 0.085f
-        val c = w * 0.47f
-        val lo = w * 0.25f
-        val hi = w * 0.69f
-
-        val pips = when (value) {
-            1 -> listOf(Offset(c, c))
-            2 -> listOf(Offset(lo, lo), Offset(hi, hi))
-            3 -> listOf(Offset(lo, lo), Offset(c, c), Offset(hi, hi))
-            4 -> listOf(Offset(lo, lo), Offset(hi, lo), Offset(lo, hi), Offset(hi, hi))
-            5 -> listOf(Offset(lo, lo), Offset(hi, lo), Offset(c, c), Offset(lo, hi), Offset(hi, hi))
-            else -> listOf(Offset(lo, lo), Offset(hi, lo), Offset(lo, c), Offset(hi, c), Offset(lo, hi), Offset(hi, hi))
-        }
-        pips.forEach { pos ->
-            if (skin == DiceSkin.SUN_GOLD || skin == DiceSkin.GLOWING_JADE || skin == DiceSkin.MOLTEN_OBSIDIAN) {
-                drawCircle(color = pipColor.copy(alpha = 0.35f), radius = pipRadius * 1.45f, center = pos)
-            }
-            drawCircle(color = pipColor, radius = pipRadius, center = pos)
-        }
-    }
+    Die3DCube(
+        value = value,
+        size = size,
+        skin = skin,
+        isRolling = false,
+        dieSeed = if (value % 2 == 0) -1 else 1,
+        modifier = modifier
+    )
 }

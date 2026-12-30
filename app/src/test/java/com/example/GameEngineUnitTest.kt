@@ -741,7 +741,7 @@ class GameEngineUnitTest {
             if (roll.wasDoubles) {
                 assertEquals(-4, roll.totalMove) // +6 capped to 4, then Confused flips to -4
             } else {
-                assertEquals(-1, roll.totalMove) // -2 -> coerceAtLeast(1) negated to -1
+                assertEquals(-2, roll.totalMove) // -2 miss stays -2 when Confused
             }
         }
     }
@@ -855,5 +855,70 @@ class GameEngineUnitTest {
         assertTrue(handedBack.isTileRevealed(12))
         assertTrue(handedBack.isTileRevealed(13))
         assertFalse(handedBack.isTileRevealed(14))
+    }
+
+    @Test
+    fun siteExclusiveCardsAppearInBothSprint50AndFull100() {
+        ExpeditionSites.ALL.forEach { site ->
+            val expectedIds = TileEventRegistry.SITE_EXCLUSIVE_EVENTS
+                .filter { it.siteExclusiveId == site.id }
+                .map { it.id }
+                .toSet()
+
+            // Verify across several seeds on both Sprint 50 and Full 100
+            listOf(1L, 7L, 42L, 99L).forEach { seed ->
+                val sprintIds = BoardGenerator.generateBoard(site, seed = seed, goalTile = BoardGenerator.SPRINT_TILES)
+                    .map { it.assignedEventId }
+                    .toSet()
+                val fullIds = BoardGenerator.generateBoard(site, seed = seed, goalTile = BoardGenerator.TOTAL_TILES)
+                    .map { it.assignedEventId }
+                    .toSet()
+                assertTrue("Sprint 50 missing site exclusives for ${site.id} (seed=$seed)", sprintIds.containsAll(expectedIds))
+                assertTrue("Full 100 missing site exclusives for ${site.id} (seed=$seed)", fullIds.containsAll(expectedIds))
+            }
+        }
+    }
+
+    @Test
+    fun phantomDiceMissWithConfusedPreservesMinusTwoPenalty() {
+        val confusedPhantom = PlayerState(
+            id = 0,
+            name = "Lost",
+            explorer = ExplorerType.SAFARI_SCOUT,
+            statuses = listOf(
+                StatusEffect(StatusType.PHANTOM_DICE, 1),
+                StatusEffect(StatusType.CONFUSED, 1)
+            )
+        )
+        var sawMiss = false
+        var sawMatch = false
+        repeat(40) {
+            val roll = GameEngine.calculateRoll(confusedPhantom, Random(it + 1))
+            if (roll.wasDoubles) {
+                sawMatch = true
+                assertEquals("Matched Phantom +6 flips to -6 when Confused", -6, roll.totalMove)
+            } else {
+                sawMiss = true
+                assertEquals("Missed Phantom -2 must stay -2 (not -1) when Confused", -2, roll.totalMove)
+            }
+        }
+        assertTrue(sawMiss && sawMatch)
+    }
+
+    @Test
+    fun milestoneGateCrossingClaimsAllSkippedGatesAtOnce() {
+        val seats = listOf(
+            LobbySeatConfig(0, "Warper", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        val initial = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 25L)
+        val startGold = initial.players[0].gold
+        val (afterWarp, msg) = GameEngine.checkMilestoneGateCrossing(initial, playerIdx = 0, newTileIndex = 55)
+        assertNotNull(msg)
+        assertTrue(25 in afterWarp.claimedGates)
+        assertTrue(50 in afterWarp.claimedGates)
+        assertFalse(75 in afterWarp.claimedGates)
+        assertEquals(startGold + GameEngine.GATE_BONUS_GOLD * 2, afterWarp.players[0].gold)
+        assertEquals(2, afterWarp.floatingPopups.size)
     }
 }
