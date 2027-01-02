@@ -99,6 +99,23 @@ private fun rotateVec(v: Vec3, rxDeg: Float, ryDeg: Float, rzDeg: Float): Vec3 {
     return Vec3(x3, y3, z2)
 }
 
+private fun roundedQuadPath(p0: Offset, p1: Offset, p2: Offset, p3: Offset, cornerFrac: Float = 0.18f): Path {
+    val pts = arrayOf(p0, p1, p2, p3)
+    fun lerp(a: Offset, b: Offset, f: Float) = Offset(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+    return Path().apply {
+        for (i in 0 until 4) {
+            val prev = pts[(i + 3) % 4]
+            val curr = pts[i]
+            val next = pts[(i + 1) % 4]
+            val enter = lerp(curr, prev, cornerFrac)
+            val exit = lerp(curr, next, cornerFrac)
+            if (i == 0) moveTo(enter.x, enter.y) else lineTo(enter.x, enter.y)
+            quadraticTo(curr.x, curr.y, exit.x, exit.y)
+        }
+        close()
+    }
+}
+
 private fun skinPalette(skin: DiceSkin): DieSkinPalette = when (skin) {
     DiceSkin.IVORY_BONE -> DieSkinPalette(
         baseLight = Color(0xFFFFFAF0),
@@ -342,23 +359,38 @@ fun Die3DCube(
     val curRx = goalRx - (1f - t) * 720f * dieSeed
     val curRy = goalRy - (1f - t) * 540f * dieSeed
     val curRz = (1f - t) * 360f * dieSeed + (if (dieSeed > 0) -6f else 7f)
-    val bounce = if (t < 1f) abs(sin(t * Math.PI.toFloat() * 2.5f)) * (1f - t) else 0f
+    val bounceSin = if (t < 1f) abs(sin(t * Math.PI.toFloat() * 2.5f)) else 0f
+    val bounce = if (t < 1f) bounceSin * (1f - t) else 0f
+    val tossScatter = if (t < 1f) sin(t * Math.PI.toFloat() * 1.5f) * (1f - t) * dieSeed else 0f
     val palette = skinPalette(skin)
 
     Canvas(modifier = modifier.size(size)) {
-        val cx = this.size.width * 0.5f
-        val cy = this.size.height * 0.52f - bounce * this.size.height * 0.28f
-        val half = this.size.width * 0.30f
+        val cx = this.size.width * 0.5f + tossScatter * this.size.width * 0.08f
+        val cy = this.size.height * 0.52f - bounce * this.size.height * 0.24f
+        val half = this.size.width * 0.37f
         val focal = 4.2f
         val lightDir = Vec3(-0.35f, -0.55f, 0.75f)
 
         // Dynamic felt contact shadow (shrinks & softens as cube bounces upward)
         val shadowScale = (1f - bounce * 0.45f).coerceIn(0.45f, 1f)
+        val shadowCenterY = this.size.height * 0.78f
         drawOval(
-            color = Color.Black.copy(alpha = 0.42f * shadowScale),
-            topLeft = Offset(cx - half * 1.15f * shadowScale, this.size.height * 0.76f),
-            size = Size(half * 2.3f * shadowScale, half * 0.65f * shadowScale)
+            color = Color.Black.copy(alpha = 0.44f * shadowScale),
+            topLeft = Offset(cx - half * 1.12f * shadowScale, shadowCenterY - half * 0.26f * shadowScale),
+            size = Size(half * 2.24f * shadowScale, half * 0.56f * shadowScale)
         )
+
+        // Subtle impact dust puff ring when the die hits felt near bounce nadirs
+        if (t in 0.22f..0.95f && bounceSin < 0.24f) {
+            val puffAlpha = ((0.24f - bounceSin) / 0.24f) * (1f - t * 0.7f) * 0.38f
+            val puffR = half * (1.05f + (0.24f - bounceSin) * 1.8f)
+            drawOval(
+                color = Color(0xFFFFE5B4).copy(alpha = puffAlpha),
+                topLeft = Offset(cx - puffR, shadowCenterY - puffR * 0.28f),
+                size = Size(puffR * 2f, puffR * 0.56f),
+                style = Stroke(width = 1.4.dp.toPx())
+            )
+        }
 
         fun transform(p: Vec3): Vec3 {
             // Rotate to rolled face, then apply subtle 3/4 isometric resting tilt
@@ -379,7 +411,7 @@ fun Die3DCube(
         }.filter { it.second.z > 0.02f }
             .sortedBy { it.second.z }
 
-        val strokeWidthPx = (this.size.width * 0.036f).coerceIn(0.9.dp.toPx(), 1.8.dp.toPx())
+        val strokeWidthPx = (this.size.width * 0.030f).coerceIn(0.9.dp.toPx(), 1.9.dp.toPx())
 
         visibleFaces.forEach { (face, rn, axes) ->
             val (ru, rv) = axes
@@ -392,15 +424,9 @@ fun Die3DCube(
             val p1 = project(c1)
             val p2 = project(c2)
             val p3 = project(c3)
-            val facePath = Path().apply {
-                moveTo(p0.x, p0.y)
-                lineTo(p1.x, p1.y)
-                lineTo(p2.x, p2.y)
-                lineTo(p3.x, p3.y)
-                close()
-            }
+            val facePath = roundedQuadPath(p0, p1, p2, p3, cornerFrac = 0.18f)
 
-            // Directional Lambertian lighting for instant chunky 3D depth
+            // Directional Lambertian lighting + per-face specular gloss gradient
             val ndl = (rn.x * lightDir.x + rn.y * lightDir.y + rn.z * lightDir.z).coerceIn(0f, 1f)
             val shade = 0.44f + 0.56f * ndl
             val shadedColor = Color(
@@ -409,68 +435,110 @@ fun Die3DCube(
                 blue = (palette.baseDark.blue + (palette.baseLight.blue - palette.baseDark.blue) * shade).coerceIn(0f, 1f),
                 alpha = 1f
             )
-            drawPath(facePath, color = shadedColor)
+            val faceHighlight = Color(
+                red = (shadedColor.red + 0.15f * ndl).coerceIn(0f, 1f),
+                green = (shadedColor.green + 0.15f * ndl).coerceIn(0f, 1f),
+                blue = (shadedColor.blue + 0.13f * ndl).coerceIn(0f, 1f),
+                alpha = 1f
+            )
+            val faceShadow = Color(
+                red = (shadedColor.red * 0.78f).coerceIn(0f, 1f),
+                green = (shadedColor.green * 0.78f).coerceIn(0f, 1f),
+                blue = (shadedColor.blue * 0.76f).coerceIn(0f, 1f),
+                alpha = 1f
+            )
+            drawPath(
+                path = facePath,
+                brush = Brush.linearGradient(
+                    colors = listOf(faceHighlight, shadedColor, faceShadow),
+                    start = p0,
+                    end = p2
+                )
+            )
 
             // Skin-specific surface texture projected onto each visible 3D face
             when (skin) {
                 DiceSkin.GLOWING_JADE -> {
-                    val i0 = project(Vec3(rn.x - ru.x * 0.72f - rv.x * 0.72f, rn.y - ru.y * 0.72f - rv.y * 0.72f, rn.z - ru.z * 0.72f - rv.z * 0.72f))
-                    val i1 = project(Vec3(rn.x + ru.x * 0.72f - rv.x * 0.72f, rn.y + ru.y * 0.72f - rv.y * 0.72f, rn.z + ru.z * 0.72f - rv.z * 0.72f))
-                    val i2 = project(Vec3(rn.x + ru.x * 0.72f + rv.x * 0.72f, rn.y + ru.y * 0.72f + rv.y * 0.72f, rn.z + ru.z * 0.72f + rv.z * 0.72f))
-                    val i3 = project(Vec3(rn.x - ru.x * 0.72f + rv.x * 0.72f, rn.y - ru.y * 0.72f + rv.y * 0.72f, rn.z - ru.z * 0.72f + rv.z * 0.72f))
-                    val inner = Path().apply {
-                        moveTo(i0.x, i0.y); lineTo(i1.x, i1.y); lineTo(i2.x, i2.y); lineTo(i3.x, i3.y); close()
-                    }
-                    drawPath(inner, color = Color(0xFFB9F6CA).copy(alpha = 0.22f * shade))
+                    val i0 = project(Vec3(rn.x - ru.x * 0.70f - rv.x * 0.70f, rn.y - ru.y * 0.70f - rv.y * 0.70f, rn.z - ru.z * 0.70f - rv.z * 0.70f))
+                    val i1 = project(Vec3(rn.x + ru.x * 0.70f - rv.x * 0.70f, rn.y + ru.y * 0.70f - rv.y * 0.70f, rn.z + ru.z * 0.70f - rv.z * 0.70f))
+                    val i2 = project(Vec3(rn.x + ru.x * 0.70f + rv.x * 0.70f, rn.y + ru.y * 0.70f + rv.y * 0.70f, rn.z + ru.z * 0.70f + rv.z * 0.70f))
+                    val i3 = project(Vec3(rn.x - ru.x * 0.70f + rv.x * 0.70f, rn.y - ru.y * 0.70f + rv.y * 0.70f, rn.z - ru.z * 0.70f + rv.z * 0.70f))
+                    val inner = roundedQuadPath(i0, i1, i2, i3, cornerFrac = 0.20f)
+                    drawPath(inner, color = Color(0xFFB9F6CA).copy(alpha = 0.24f * shade))
                 }
                 DiceSkin.MOLTEN_OBSIDIAN -> {
-                    val vA = project(Vec3(rn.x - ru.x * 0.78f - rv.x * 0.15f, rn.y - ru.y * 0.78f - rv.y * 0.15f, rn.z - ru.z * 0.78f - rv.z * 0.15f))
+                    val vA = project(Vec3(rn.x - ru.x * 0.72f - rv.x * 0.14f, rn.y - ru.y * 0.72f - rv.y * 0.14f, rn.z - ru.z * 0.72f - rv.z * 0.14f))
                     val vB = project(Vec3(rn.x + ru.x * 0.06f + rv.x * 0.14f, rn.y + ru.y * 0.06f + rv.y * 0.14f, rn.z + ru.z * 0.06f + rv.z * 0.14f))
-                    val vC = project(Vec3(rn.x + ru.x * 0.75f - rv.x * 0.36f, rn.y + ru.y * 0.75f - rv.y * 0.36f, rn.z + ru.z * 0.75f - rv.z * 0.36f))
+                    val vC = project(Vec3(rn.x + ru.x * 0.72f - rv.x * 0.32f, rn.y + ru.y * 0.72f - rv.y * 0.32f, rn.z + ru.z * 0.72f - rv.z * 0.32f))
                     val vein = Path().apply { moveTo(vA.x, vA.y); lineTo(vB.x, vB.y); lineTo(vC.x, vC.y) }
-                    drawPath(vein, color = Color(0xFFFF5722).copy(alpha = 0.72f), style = Stroke(width = strokeWidthPx * 1.1f, cap = StrokeCap.Round))
-                    drawPath(vein, color = Color(0xFFFFD54F).copy(alpha = 0.78f), style = Stroke(width = strokeWidthPx * 0.45f, cap = StrokeCap.Round))
+                    drawPath(vein, color = Color(0xFFFF5722).copy(alpha = 0.76f), style = Stroke(width = strokeWidthPx * 1.15f, cap = StrokeCap.Round))
+                    drawPath(vein, color = Color(0xFFFFD54F).copy(alpha = 0.82f), style = Stroke(width = strokeWidthPx * 0.45f, cap = StrokeCap.Round))
                 }
                 DiceSkin.SUN_GOLD -> {
-                    val i0 = project(Vec3(rn.x - ru.x * 0.78f - rv.x * 0.78f, rn.y - ru.y * 0.78f - rv.y * 0.78f, rn.z - ru.z * 0.78f - rv.z * 0.78f))
-                    val i1 = project(Vec3(rn.x + ru.x * 0.78f - rv.x * 0.78f, rn.y + ru.y * 0.78f - rv.y * 0.78f, rn.z + ru.z * 0.78f - rv.z * 0.78f))
-                    val i2 = project(Vec3(rn.x + ru.x * 0.78f + rv.x * 0.78f, rn.y + ru.y * 0.78f + rv.y * 0.78f, rn.z + ru.z * 0.78f + rv.z * 0.78f))
-                    val i3 = project(Vec3(rn.x - ru.x * 0.78f + rv.x * 0.78f, rn.y - ru.y * 0.78f + rv.y * 0.78f, rn.z - ru.z * 0.78f + rv.z * 0.78f))
-                    val filigree = Path().apply {
-                        moveTo(i0.x, i0.y); lineTo(i1.x, i1.y); lineTo(i2.x, i2.y); lineTo(i3.x, i3.y); close()
-                    }
-                    drawPath(filigree, color = Color(0xFFFFF8D6).copy(alpha = 0.50f), style = Stroke(width = strokeWidthPx * 0.65f, join = StrokeJoin.Round))
+                    val i0 = project(Vec3(rn.x - ru.x * 0.76f - rv.x * 0.76f, rn.y - ru.y * 0.76f - rv.y * 0.76f, rn.z - ru.z * 0.76f - rv.z * 0.76f))
+                    val i1 = project(Vec3(rn.x + ru.x * 0.76f - rv.x * 0.76f, rn.y + ru.y * 0.76f - rv.y * 0.76f, rn.z + ru.z * 0.76f - rv.z * 0.76f))
+                    val i2 = project(Vec3(rn.x + ru.x * 0.76f + rv.x * 0.76f, rn.y + ru.y * 0.76f + rv.y * 0.76f, rn.z + ru.z * 0.76f + rv.z * 0.76f))
+                    val i3 = project(Vec3(rn.x - ru.x * 0.76f + rv.x * 0.76f, rn.y - ru.y * 0.76f + rv.y * 0.76f, rn.z - ru.z * 0.76f + rv.z * 0.76f))
+                    val filigree = roundedQuadPath(i0, i1, i2, i3, cornerFrac = 0.18f)
+                    drawPath(filigree, color = Color(0xFFFFF8D6).copy(alpha = 0.56f), style = Stroke(width = strokeWidthPx * 0.65f, join = StrokeJoin.Round))
                 }
                 DiceSkin.IVORY_BONE -> Unit
             }
 
+            // Crisp rounded edge bevel outline
             drawPath(
                 facePath,
                 color = palette.border,
                 style = Stroke(width = strokeWidthPx, join = StrokeJoin.Round)
             )
 
-            // Draw foreshortened 3D pips on this face's (u, v) plane
+            // Top-left bevel sheen on bright camera-facing edges
+            if (ndl > 0.52f) {
+                val topMid = Offset((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+                val leftMid = Offset((p0.x + p3.x) * 0.5f, (p0.y + p3.y) * 0.5f)
+                drawLine(
+                    color = Color.White.copy(alpha = 0.34f * ndl),
+                    start = leftMid,
+                    end = topMid,
+                    strokeWidth = strokeWidthPx * 0.85f,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // Carved concave 3D pips (foreshortened + bottom-right rim highlight + inner shadow)
             val pipCoords = when (face.value) {
                 1 -> listOf(0f to 0f)
-                2 -> listOf(-0.48f to -0.48f, 0.48f to 0.48f)
-                3 -> listOf(-0.48f to -0.48f, 0f to 0f, 0.48f to 0.48f)
-                4 -> listOf(-0.48f to -0.48f, 0.48f to -0.48f, -0.48f to 0.48f, 0.48f to 0.48f)
-                5 -> listOf(-0.48f to -0.48f, 0.48f to -0.48f, 0f to 0f, -0.48f to 0.48f, 0.48f to 0.48f)
-                else -> listOf(-0.48f to -0.48f, 0.48f to -0.48f, -0.48f to 0f, 0.48f to 0f, -0.48f to 0.48f, 0.48f to 0.48f)
+                2 -> listOf(-0.46f to -0.46f, 0.46f to 0.46f)
+                3 -> listOf(-0.46f to -0.46f, 0f to 0f, 0.46f to 0.46f)
+                4 -> listOf(-0.46f to -0.46f, 0.46f to -0.46f, -0.46f to 0.46f, 0.46f to 0.46f)
+                5 -> listOf(-0.46f to -0.46f, 0.46f to -0.46f, 0f to 0f, -0.46f to 0.46f, 0.46f to 0.46f)
+                else -> listOf(-0.46f to -0.46f, 0.46f to -0.46f, -0.46f to 0f, 0.46f to 0f, -0.46f to 0.46f, 0.46f to 0.46f)
             }
-            val pipBaseR = this.size.width * 0.056f * (0.65f + 0.35f * rn.z)
+            val pipBaseR = this.size.width * 0.064f * (0.68f + 0.32f * rn.z)
             pipCoords.forEach { (px, py) ->
                 val p3d = Vec3(
                     rn.x + ru.x * px + rv.x * py,
                     rn.y + ru.y * px + rv.y * py,
                     rn.z + ru.z * px + rv.z * py
                 )
-                val center2d = project(p3d)
+                val c2d = project(p3d)
+                // Bright bottom-right lip catch-light (concave dimple illusion)
+                drawCircle(
+                    color = Color.White.copy(alpha = if (skin == DiceSkin.MOLTEN_OBSIDIAN) 0.22f else 0.46f),
+                    radius = pipBaseR * 1.04f,
+                    center = Offset(c2d.x + pipBaseR * 0.22f, c2d.y + pipBaseR * 0.24f)
+                )
                 if (skin != DiceSkin.IVORY_BONE) {
-                    drawCircle(color = palette.pip.copy(alpha = 0.28f), radius = pipBaseR * 1.4f, center = center2d)
+                    drawCircle(color = palette.pip.copy(alpha = 0.28f), radius = pipBaseR * 1.38f, center = c2d)
                 }
-                drawCircle(color = palette.pip.copy(alpha = 0.94f), radius = pipBaseR, center = center2d)
+                // Dark recessed pip well
+                drawCircle(color = palette.pip.copy(alpha = 0.96f), radius = pipBaseR, center = c2d)
+                // Inner upper-left deeper shadow
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.30f),
+                    radius = pipBaseR * 0.56f,
+                    center = Offset(c2d.x - pipBaseR * 0.14f, c2d.y - pipBaseR * 0.14f)
+                )
             }
         }
     }

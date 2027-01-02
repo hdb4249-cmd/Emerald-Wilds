@@ -1,0 +1,92 @@
+1. Why Die3DCube Still Looks Basic — and How to Make It Look PremiumRight now Die3DCube moves cleanly in 3D, but 5 visual details keep it looking like flat programmer geometry instead of a chunky carved die:Razor-sharp corners (moveTo / lineTo): Real dice have rounded, chamfered edges. Sharp 4-point quads read as paper boxes.Flat single-color fills (drawPath(facePath, color = shadedColor)): Without a gradient or specular sheen across each face, the cube looks matte/cardboard.Flat painted dot pips (drawCircle): On angled side faces, flat circles look pasted on instead of carved into the face, and they lack concave depth (rim highlight + inner shadow).Tiny visual footprint (half = width * 0.30f inside 36.dp): Each cube is only ~21dp wide, so all your Jade/Obsidian/Sun-Gold details get squished.Spinning in place on a fixed pin: Real dice scatter slightly across felt and kick up tiny impact puffs on each bounce.Upgrade A: Rounded Chamfered Faces, Gloss Gradients & Carved 3D Pips (DiceTray.kt)Drop these two helpers into DiceTray.kt and swap them into Die3DCube's visibleFaces.forEach loop (and bump val half = this.size.width * 0.37f so the cube fills the slot better):Kotlin// 1. Rounded/chamfered quad path (replaces sharp moveTo/lineTo facePath)
+private fun roundedQuadPath(p0: Offset, p1: Offset, p2: Offset, p3: Offset, cornerFrac: Float = 0.16f): Path {
+    val pts = arrayOf(p0, p1, p2, p3)
+    fun lerp(a: Offset, b: Offset, f: Float) = Offset(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+    return Path().apply {
+        for (i in 0 until 4) {
+            val prev = pts[(i + 3) % 4]
+            val curr = pts[i]
+            val next = pts[(i + 1) % 4]
+            val enter = lerp(curr, prev, cornerFrac)
+            val exit = lerp(curr, next, cornerFrac)
+            if (i == 0) moveTo(enter.x, enter.y) else lineTo(enter.x, enter.y)
+            quadraticTo(curr.x, curr.y, exit.x, exit.y)
+        }
+        close()
+    }
+}
+Then inside visibleFaces.forEach:Kotlinval facePath = roundedQuadPath(p0, p1, p2, p3, cornerFrac = 0.18f)
+
+// 2. Per-face specular gradient (warm top-left highlight -> deep bottom-right AO)
+val faceHighlight = Color(
+    red = (shadedColor.red + 0.14f * ndl).coerceIn(0f, 1f),
+    green = (shadedColor.green + 0.14f * ndl).coerceIn(0f, 1f),
+    blue = (shadedColor.blue + 0.12f * ndl).coerceIn(0f, 1f),
+    alpha = 1f
+)
+val faceShadow = Color(
+    red = (shadedColor.red * 0.80f).coerceIn(0f, 1f),
+    green = (shadedColor.green * 0.80f).coerceIn(0f, 1f),
+    blue = (shadedColor.blue * 0.78f).coerceIn(0f, 1f),
+    alpha = 1f
+)
+drawPath(
+    path = facePath,
+    brush = Brush.linearGradient(colors = listOf(faceHighlight, shadedColor, faceShadow), start = p0, end = p2)
+)
+
+// Subtle top-left bevel sheen on bright camera-facing edges
+if (ndl > 0.55f) {
+    drawLine(
+        color = Color.White.copy(alpha = 0.36f * ndl),
+        start = Offset((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f),
+        end = p0,
+        strokeWidth = strokeWidthPx * 0.9f,
+        cap = StrokeCap.Round
+    )
+}
+
+// 3. Carved concave 3D pips (perspective-foreshortened + bottom-right rim highlight)
+val pipBaseR = this.size.width * 0.064f * (0.68f + 0.32f * rn.z)
+pipCoords.forEach { (px, py) ->
+    val p3d = Vec3(rn.x + ru.x * px + rv.x * py, rn.y + ru.y * px + rv.y * py, rn.z + ru.z * px + rv.z * py)
+    val c2d = project(p3d)
+    // Bright bottom-right lip catch-light (gives instant carved-in dimple illusion)
+    drawCircle(
+        color = Color.White.copy(alpha = if (skin == DiceSkin.MOLTEN_OBSIDIAN) 0.20f else 0.45f),
+        radius = pipBaseR * 1.02f,
+        center = Offset(c2d.x + pipBaseR * 0.22f, c2d.y + pipBaseR * 0.24f)
+    )
+    // Dark recessed pip well
+    drawCircle(color = palette.pip.copy(alpha = 0.95f), radius = pipBaseR, center = c2d)
+    // Inner deeper core shadow
+    drawCircle(
+        color = Color.Black.copy(alpha = 0.30f),
+        radius = pipBaseR * 0.58f,
+        center = Offset(c2d.x - pipBaseR * 0.14f, c2d.y - pipBaseR * 0.14f)
+    )
+}
+Upgrade B: Big Center-Board "Hero Roll" Overlay (Biggest Perceived Upgrade!)Even the best 36.dp die in a corner tray feels small. Adding a 720ms center-board Hero Dice Showcase inside MainBoardScreen's board Box — showing two chunky 88.dp Die3DCubes tossing across a subtle dark radial vignette with a throw-arc slide (translationX) and gold impact rings when they bounce, rotated 180° when a top-edge Tabletop player rolls — makes every roll feel like Monopoly Go / Ludo King without cluttering the HUD.Kotlin// Inside MainBoardScreen's board Box (above VerticalTrailBoard):
+AnimatedVisibility(
+    visible = uiState.isDiceRolling,
+    enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.85f),
+    exit = fadeOut(tween(180)),
+    modifier = Modifier.align(Alignment.Center)
+) {
+    Row(
+        modifier = Modifier
+            .graphicsLayer { rotationZ = if (rotateForTop) 180f else 0f }
+            .clip(RoundedCornerShape(28.dp))
+            .background(MahoganyDark.copy(alpha = 0.72f))
+            .border(1.5.dp, BrightGold.copy(alpha = 0.75f), RoundedCornerShape(28.dp))
+            .padding(horizontal = 24.dp, vertical = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Die3DCube(value = gs.die1.coerceIn(1, 6), size = 86.dp, skin = equippedDiceSkin, isRolling = true, dieSeed = 1)
+        if (gs.die2 > 0) {
+            Die3DCube(value = gs.die2.coerceIn(1, 6), size = 86.dp, skin = equippedDiceSkin, isRolling = true, dieSeed = -1)
+        }
+    }
+}
+2. Full Audit of Previously Implemented ChangesVerified Working CleanlyRoom Database & Migration (EmeraldDatabase.kt + Entities.kt): Properly bumped to version = 2 with an explicit MIGRATION_1_2 adding all 6 Vault & Daily Chest columns (ownedDiceSkinsCsv, equippedDiceSkin, ownedHopTrailsCsv, equippedHopTrail, lastDailyChestDayEpoch, dailyBonusAdDayEpoch). Existing installs will upgrade without crashing.Vault & Daily Chest Persistence (ProgressRepository.kt): Clean atomic gold deduction and equip logic for both DiceSkin and HopTrailStyle, plus separate epoch-day tracking for the free chest and rewarded-ad bonus.Board Generation (BoardGenerator.kt): Site-exclusive Red and Green cards now slot into indices 3..13, so they reliably appear in both Sprint 50 and Full 100. CAMP tiles at #25/#50/#75 restore Emerald Canopy's site perk cleanly.Engine & Combos (GameEngine.kt + ComboResolver.kt):PHANTOM_DICE + CONFUSED double-negation bug is fixed (if (move > 0) move = -move).checkMilestoneGateCrossing() now claims all crossed unclaimed gates in a single teleport/swap instead of stopping at firstOrNull.ComboResolver single-use consumeItem, Botanist G05 collision guard, and Poisoned Greed -25G deduction are all applied cleanly.Idle Performance (DiceTray.kt): DoublesSparkleOverlay now mounts only when isSettledDoubles is true, and Die3DCube uses a one-shot Animatable — zero idle GPU/battery drain across 6 Tabletop stations.Title & Victory Screens (TitleScreen.kt, VictoryScreen.kt): 3-plane parallax title screen, Daily Chest badge, 2× GOLD rewarded button, and exitLocked double-tap guard are all in place.Remaining Small Polish & Edge Cases to FixDaily Chest badge hides the +50G Ad Bonus (TitleScreen.kt:329-338):TitleScreen only receives canClaimDailyFree. Once a player claims the free 75G chest, the badge immediately switches to "CLAIMED" and stops pulsing — even if progress.canClaimDailyAdBonus(todayEpoch) is still true! Passing canClaimDailyAdBonus and showing "BONUS +50G" keeps that rewarded-ad entry point visible.Ensure die1/die2 are set before isDiceRolling = true (DiceTray.kt:279):Die3DCube keys its LaunchedEffect on isRolling alone. Double-check in GameViewModel.rollDice() that the final rolled die1/die2 values are written into gameState in the exact same _uiState.update that sets isDiceRolling = true (and remove any old random-number cycling loop during isRolling). If die1/die2 still cycle mid-tumble, the cube's target angles jump mid-air instead of decelerating smoothly into the rolled face.Final Play Store Release Checks (app/build.gradle.kts):applicationId is still "com.aistudio.emeraldwilds.kqrxvm" — switch to your final Play Store package ID before your first Play Console upload.Because isShrinkResources = true is enabled in release, confirm app/src/main/res/raw/keep.xml (tools:keep="@raw/*") is present so release .aab builds never strip audio loaded via getIdentifier().

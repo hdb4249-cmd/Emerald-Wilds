@@ -78,6 +78,7 @@ import kotlin.math.sin
 fun TitleScreen(
     progress: UserProgress,
     canClaimDailyFree: Boolean = false,
+    canClaimDailyAdBonus: Boolean = false,
     onPlayClick: () -> Unit,
     onVaultClick: () -> Unit = {},
     onSitesClick: () -> Unit,
@@ -355,24 +356,31 @@ fun TitleScreen(
                         }
                     }
 
-                    // Daily Chest Badge
+                    // Daily Chest Badge (stays active while either free +75G OR ad bonus +50G is unclaimed)
+                    val hasAnyDailyReward = canClaimDailyFree || canClaimDailyAdBonus
+                    val badgeLabel = when {
+                        canClaimDailyFree -> "DAILY CHEST"
+                        canClaimDailyAdBonus -> "BONUS +50G"
+                        else -> "CLAIMED"
+                    }
+                    val badgeAccent = if (canClaimDailyFree) BrightGold else Color(0xFF4BE3C1)
                     Box(
                         modifier = Modifier
-                            .scale(if (canClaimDailyFree) chestPulse else 1f)
+                            .scale(if (hasAnyDailyReward) chestPulse else 1f)
                             .clickable(onClick = onDailyChestClick)
                             .testTag("daily_chest_badge"),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box {
-                                if (canClaimDailyFree) {
+                                if (hasAnyDailyReward) {
                                     Box(
                                         modifier = Modifier
                                             .size(58.dp)
                                             .clip(CircleShape)
                                             .background(
                                                 Brush.radialGradient(
-                                                    listOf(BrightGold.copy(alpha = 0.45f), Color.Transparent)
+                                                    listOf(badgeAccent.copy(alpha = 0.45f), Color.Transparent)
                                                 )
                                             )
                                     )
@@ -392,18 +400,23 @@ fun TitleScreen(
                                         modifier = Modifier.size(54.dp)
                                     )
                                 }
-                                if (canClaimDailyFree) {
+                                if (hasAnyDailyReward) {
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
                                             .offset(x = 2.dp, y = (-2).dp)
                                             .size(20.dp)
                                             .clip(CircleShape)
-                                            .background(BrightGold)
+                                            .background(badgeAccent)
                                             .border(1.5.dp, MahoganyDark, CircleShape),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text("!", fontSize = 12.sp, color = MahoganyDark, fontWeight = FontWeight.Black)
+                                        Text(
+                                            text = if (canClaimDailyFree) "!" else "+",
+                                            fontSize = 12.sp,
+                                            color = MahoganyDark,
+                                            fontWeight = FontWeight.Black
+                                        )
                                     }
                                 }
                             }
@@ -412,13 +425,13 @@ fun TitleScreen(
                                     .offset(y = (-4).dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(MahoganyDark.copy(alpha = 0.94f))
-                                    .border(1.dp, if (canClaimDailyFree) BrightGold else CarvedBronze, RoundedCornerShape(6.dp))
+                                    .border(1.dp, if (hasAnyDailyReward) badgeAccent else CarvedBronze, RoundedCornerShape(6.dp))
                                     .padding(horizontal = 6.dp, vertical = 1.dp)
                             ) {
                                 Text(
-                                    text = if (canClaimDailyFree) "DAILY CHEST" else "CLAIMED",
+                                    text = badgeLabel,
                                     fontSize = 8.sp,
-                                    color = if (canClaimDailyFree) BrightGold else ParchmentMid,
+                                    color = if (hasAnyDailyReward) badgeAccent else ParchmentMid,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }

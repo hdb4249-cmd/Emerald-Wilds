@@ -224,6 +224,7 @@ fun EmeraldWildsApp(
                 AppScreen.TITLE -> TitleScreen(
                     progress = progress,
                     canClaimDailyFree = progress.canClaimDailyFree(todayEpoch),
+                    canClaimDailyAdBonus = progress.canClaimDailyAdBonus(todayEpoch),
                     onPlayClick = { viewModel.navigateTo(AppScreen.LOBBY) },
                     onVaultClick = { viewModel.setVaultVisible(true) },
                     onSitesClick = { viewModel.navigateTo(AppScreen.LOBBY) },

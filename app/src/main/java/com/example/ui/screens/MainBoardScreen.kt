@@ -68,6 +68,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -95,6 +96,7 @@ import com.example.engine.BoardGenerator
 import com.example.engine.GameEngine
 import com.example.ui.MainUiState
 import com.example.ui.components.CarvedWoodPanel
+import com.example.ui.components.Die3DCube
 import com.example.ui.components.ExplorerAvatarBadge
 import com.example.ui.components.JewelActionButton
 import com.example.ui.components.TabletopPlayerStation
@@ -546,6 +548,62 @@ fun MainBoardScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = Color(vfx.accentHex)
                             )
+                        }
+                    }
+                }
+
+                // Center-Board Hero Dice Roll Showcase (two chunky 86dp 3D cubes rotated toward active player!)
+                val heroRotateTop = isTabletop && actor != null && topPlayers.any { it.id == actor.id }
+                this@Column.AnimatedVisibility(
+                    visible = uiState.isDiceRolling,
+                    enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.85f),
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .graphicsLayer { rotationZ = if (heroRotateTop) 180f else 0f }
+                            .shadow(18.dp, RoundedCornerShape(28.dp))
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(MahoganyMid.copy(alpha = 0.90f), MahoganyDark.copy(alpha = 0.86f))
+                                )
+                            )
+                            .border(2.dp, BrightGold.copy(alpha = 0.85f), RoundedCornerShape(28.dp))
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (actor != null) {
+                            Text(
+                                text = "${actor.name.uppercase()} ROLLING",
+                                fontSize = 10.sp,
+                                color = BrightGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.sp
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Die3DCube(
+                                value = gs.die1.coerceIn(1, 6),
+                                size = 86.dp,
+                                skin = equippedDiceSkin,
+                                isRolling = uiState.isDiceRolling,
+                                dieSeed = 1
+                            )
+                            if (gs.die2 > 0) {
+                                Die3DCube(
+                                    value = gs.die2.coerceIn(1, 6),
+                                    size = 86.dp,
+                                    skin = equippedDiceSkin,
+                                    isRolling = uiState.isDiceRolling,
+                                    dieSeed = -1
+                                )
+                            }
                         }
                     }
                 }
