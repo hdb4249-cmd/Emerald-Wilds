@@ -32,6 +32,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -264,6 +267,7 @@ fun EmeraldWildsApp(
                     onOpenMenu = { viewModel.setPauseMenuVisible(true) },
                     onOpenLog = { viewModel.setMatchLogVisible(true) },
                     onCycleSpeed = viewModel::cycleGameSpeed,
+                    onTogglePlayMode = viewModel::togglePlayMode,
                     onInspectPlayer = viewModel::inspectPlayer,
                     onPeekTile = viewModel::peekTile,
                     equippedDiceSkin = progress.equippedDiceSkin,
@@ -343,7 +347,12 @@ fun EmeraldWildsApp(
 
             if (uiState.showPauseMenu) {
                 PauseMenuDialog(
+                    playMode = uiState.playMode,
                     onResume = { viewModel.setPauseMenuVisible(false) },
+                    onTogglePlayMode = {
+                        viewModel.togglePlayMode()
+                        viewModel.setPauseMenuVisible(false)
+                    },
                     onSettings = {
                         viewModel.setPauseMenuVisible(false)
                         viewModel.setSettingsVisible(true)
@@ -442,16 +451,26 @@ fun EmeraldWildsApp(
 
 @Composable
 private fun PauseMenuDialog(
+    playMode: PlayMode,
     onResume: () -> Unit,
+    onTogglePlayMode: () -> Unit,
     onSettings: () -> Unit,
     onHowToPlay: () -> Unit,
     onLobby: () -> Unit
 ) {
+    val isTabletop = playMode == PlayMode.TABLETOP_FLAT
     Dialog(onDismissRequest = onResume) {
         CarvedWoodPanel(cornerRadius = 20.dp, borderColor = BrightGold, modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("EXPEDITION PAUSED", style = MaterialTheme.typography.headlineMedium, color = BrightGold)
                 JewelActionButton(text = "RESUME", onClick = onResume, modifier = Modifier.fillMaxWidth())
+                JewelActionButton(
+                    text = if (isTabletop) "SWITCH TO HANDHELD" else "SWITCH TO TABLETOP",
+                    leadingIcon = if (isTabletop) Icons.Rounded.Smartphone else Icons.Rounded.Dashboard,
+                    isGoldStyle = true,
+                    onClick = onTogglePlayMode,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 JewelActionButton(text = "SETTINGS", isGoldStyle = true, onClick = onSettings, modifier = Modifier.fillMaxWidth())
                 JewelActionButton(text = "EXPEDITION GUIDE", isGoldStyle = true, onClick = onHowToPlay, modifier = Modifier.fillMaxWidth())
                 JewelActionButton(text = "EXIT TO LOBBY", isGoldStyle = true, onClick = onLobby, modifier = Modifier.fillMaxWidth())

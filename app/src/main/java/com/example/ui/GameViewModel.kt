@@ -429,6 +429,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(playMode = mode) }
     }
 
+    fun togglePlayMode() {
+        val next = if (_uiState.value.playMode == PlayMode.TABLETOP_FLAT) {
+            PlayMode.HANDHELD
+        } else {
+            PlayMode.TABLETOP_FLAT
+        }
+        setPlayMode(next)
+        showToast(
+            if (next == PlayMode.TABLETOP_FLAT) "Switched to Tabletop Flat Mode"
+            else "Switched to Handheld Mode"
+        )
+    }
+
     fun setMatchLength(length: MatchLength) {
         audio.playSfx("ui_tap")
         _uiState.update { it.copy(matchLength = length) }

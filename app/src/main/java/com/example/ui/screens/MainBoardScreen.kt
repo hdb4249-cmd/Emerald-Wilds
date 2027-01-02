@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FlashOn
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
@@ -55,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -139,6 +142,7 @@ fun MainBoardScreen(
     onOpenMenu: () -> Unit,
     onOpenLog: () -> Unit,
     onCycleSpeed: () -> Unit = {},
+    onTogglePlayMode: () -> Unit = {},
     onInspectPlayer: (Int) -> Unit = {},
     onPeekTile: (Int) -> Unit = {},
     equippedDiceSkin: DiceSkin = DiceSkin.IVORY_BONE,
@@ -308,13 +312,14 @@ fun MainBoardScreen(
                         }
                         Row(
                             modifier = Modifier
+                                .weight(1f, fill = false)
                                 .shadow(6.dp, RoundedCornerShape(14.dp))
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(Brush.horizontalGradient(listOf(MahoganyDark.copy(alpha = 0.94f), MahoganyMid.copy(alpha = 0.94f))))
                                 .border(1.3.dp, BrightGold.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Explore,
@@ -335,7 +340,11 @@ fun MainBoardScreen(
                                     .height(12.dp)
                                     .background(CarvedBronze)
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.weight(1f, fill = false)
+                            ) {
                                 Icon(
                                     imageVector = weatherIcon,
                                     contentDescription = gs.weather.displayName,
@@ -346,7 +355,8 @@ fun MainBoardScreen(
                                     text = if (gs.weatherRoundsLeft > 0) "${gs.weather.displayName}(${gs.weatherRoundsLeft})" else gs.weather.displayName,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = ParchmentLight,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -379,6 +389,31 @@ fun MainBoardScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (uiState.gameSpeed == GameSpeed.NORMAL) BrightGold else EmeraldGlow,
                                 fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+
+                        // Compact live Tabletop <-> Handheld toggle chip
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(30.dp)
+                                .shadow(6.dp, CircleShape)
+                                .clip(CircleShape)
+                                .background(MahoganyDark.copy(alpha = 0.94f))
+                                .border(
+                                    width = 1.2.dp,
+                                    color = if (isTabletop) EmeraldGlow else BrightGold.copy(alpha = 0.78f),
+                                    shape = CircleShape
+                                )
+                                .clickable(onClick = onTogglePlayMode)
+                                .testTag("play_mode_toggle_chip"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isTabletop) Icons.Rounded.Dashboard else Icons.Rounded.Smartphone,
+                                contentDescription = if (isTabletop) "Switch to Handheld mode" else "Switch to Tabletop mode",
+                                tint = if (isTabletop) EmeraldGlow else BrightGold,
+                                modifier = Modifier.size(15.dp)
                             )
                         }
 
