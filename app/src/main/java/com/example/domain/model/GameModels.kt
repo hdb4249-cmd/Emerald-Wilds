@@ -22,7 +22,9 @@ enum class MatchLength(
     val bountyLeadThreshold: Int
 ) {
     SPRINT_50("Sprint", 50, "~6 min", listOf(25), 8),
-    FULL_100("Full Expedition", 100, "~15 min", listOf(25, 50, 75), 12)
+    FULL_100("Full Expedition", 100, "~15 min", listOf(25, 50, 75), 12);
+
+    val templeThresholdTile: Int get() = (goalTile * 0.82f).toInt()
 }
 
 enum class DiceSkin(
@@ -442,12 +444,30 @@ enum class TurnPhase {
     PASS_DEVICE,
     PRE_ROLL,
     ROLLING,
+    DOUBLES_CHOICE,
     MOVING,
     RESOLVING_CARD,
     CHOICE_PENDING,
     ELIMINATED_NOTICE,
     VICTORY
 }
+
+enum class PendingCardKind {
+    TILE_EVENT,
+    CAMPFIRE_BAZAAR,
+    JUNGLE_CLASH
+}
+
+data class DoublesChoiceState(
+    val dieValue: Int,
+    val fullMove: Int,
+    val halfMove: Int,
+    val fullTile: Int,
+    val halfTile: Int,
+    val fullBadge: String = "",
+    val halfBadge: String = "",
+    val botPickFull: Boolean? = null
+)
 
 data class PreEventSnapshot(
     val players: List<PlayerState>,
@@ -465,7 +485,9 @@ data class PendingCardState(
     val grantsExtraTurn: Boolean = false,
     val outcomeIsNegative: Boolean = false,
     val botSelectedChoiceId: String? = null,
-    val preEventSnapshot: PreEventSnapshot? = null
+    val preEventSnapshot: PreEventSnapshot? = null,
+    val kind: PendingCardKind = PendingCardKind.TILE_EVENT,
+    val targetPlayerId: Int? = null
 )
 
 data class LobbySeatConfig(
@@ -510,7 +532,12 @@ data class GameState(
     val claimedGates: Set<Int> = emptySet(),
     val bountyPlayerId: Int? = null,
     val lastRollBreakdown: String = "",
-    val turnFlashSeqId: Long = 0L
+    val turnFlashSeqId: Long = 0L,
+    val templeAwakened: Boolean = false,
+    val visitedBazaarGates: Map<Int, Set<Int>> = emptyMap(),
+    val pendingBazaarGate: Int? = null,
+    val pendingDoublesChoice: DoublesChoiceState? = null,
+    val deferredTileLanding: Boolean = false
 ) {
     val activePlayer: PlayerState? get() = players.getOrNull(activePlayerIndex)
     val alivePlayers: List<PlayerState> get() = players.filter { !it.isEliminated }

@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -147,6 +148,7 @@ fun MainBoardScreen(
     onOpenLog: () -> Unit,
     onCycleSpeed: () -> Unit = {},
     onTogglePlayMode: () -> Unit = {},
+    onSelectDoublesChoice: (Boolean) -> Unit = {},
     onInspectPlayer: (Int) -> Unit = {},
     onPeekTile: (Int) -> Unit = {},
     equippedDiceSkin: DiceSkin = DiceSkin.IVORY_BONE,
@@ -219,6 +221,7 @@ fun MainBoardScreen(
             loader.enqueue(
                 ImageRequest.Builder(context)
                     .data(resId)
+                    .size(1080, 1920)
                     .crossfade(false)
                     .build()
             )
@@ -559,6 +562,27 @@ fun MainBoardScreen(
                             }
                         }
                     }
+
+                    // Active Final-Stretch Twist pill once any explorer enters the Temple Approach
+                    if (gs.templeAwakened) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(BrightGold.copy(alpha = 0.18f))
+                                .border(1.dp, BrightGold.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                .testTag("temple_awakened_badge")
+                        ) {
+                            Text(
+                                text = "TEMPLE AWAKENED • 10+ Roll +2 • Relic Counter +80G",
+                                fontSize = 9.sp,
+                                color = BrightGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
                 // Mapmaker Passive ("Surveyor"): Live 3-Tile-Ahead Preview Pill
@@ -696,6 +720,101 @@ fun MainBoardScreen(
                                     skin = equippedDiceSkin,
                                     isRolling = uiState.isDiceRolling,
                                     dieSeed = -1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Compact "Controlled Step" Doubles Choice Overlay (rotates 180° for top-edge Tabletop players)
+                val doublesChoice = gs.pendingDoublesChoice
+                this@Column.AnimatedVisibility(
+                    visible = gs.turnPhase == TurnPhase.DOUBLES_CHOICE && doublesChoice != null,
+                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.90f),
+                    exit = fadeOut(tween(140)),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    if (doublesChoice != null) {
+                        val isBotChoosing = actor?.isBot == true
+                        Column(
+                            modifier = Modifier
+                                .padding(horizontal = 18.dp)
+                                .widthIn(max = 320.dp)
+                                .graphicsLayer { rotationZ = if (heroRotateTop) 180f else 0f }
+                                .shadow(18.dp, RoundedCornerShape(22.dp))
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(MahoganyMid.copy(alpha = 0.97f), MahoganyDark.copy(alpha = 0.97f))
+                                    )
+                                )
+                                .border(2.dp, BrightGold, RoundedCornerShape(22.dp))
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .testTag("doubles_choice_overlay"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "DOUBLES (${doublesChoice.dieValue} + ${doublesChoice.dieValue})!",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = BrightGold,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = if (isBotChoosing) "${actor?.name ?: "Bot"} choosing stride..." else "Choose your landing spot",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ParchmentLight,
+                                textAlign = TextAlign.Center
+                            )
+                            val fullLabel = buildString {
+                                append("FULL SURGE (+${doublesChoice.fullMove} → #${doublesChoice.fullTile})")
+                                if (doublesChoice.fullBadge.isNotEmpty()) append(" • ${doublesChoice.fullBadge}")
+                            }
+                            val halfLabel = buildString {
+                                append("CONTROLLED (+${doublesChoice.halfMove} → #${doublesChoice.halfTile})")
+                                if (doublesChoice.halfBadge.isNotEmpty()) append(" • ${doublesChoice.halfBadge}")
+                            }
+                            if (isBotChoosing) {
+                                listOf(true to fullLabel, false to halfLabel).forEach { (isFull, lbl) ->
+                                    val picked = doublesChoice.botPickFull == isFull
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (picked) BrightGold.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.28f))
+                                            .border(
+                                                width = if (picked) 2.dp else 1.dp,
+                                                color = if (picked) BrightGold else CarvedBronze.copy(alpha = 0.5f),
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = lbl,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (picked) BrightGold else ParchmentLight,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            } else {
+                                JewelActionButton(
+                                    text = fullLabel,
+                                    isGoldStyle = true,
+                                    onClick = { onSelectDoublesChoice(true) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("doubles_full_surge_button")
+                                )
+                                JewelActionButton(
+                                    text = halfLabel,
+                                    isGoldStyle = false,
+                                    onClick = { onSelectDoublesChoice(false) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("doubles_controlled_step_button")
                                 )
                             }
                         }

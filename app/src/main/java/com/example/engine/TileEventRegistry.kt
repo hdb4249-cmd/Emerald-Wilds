@@ -18,36 +18,144 @@ object TileEventRegistry {
 
     // 33 RED TILES — JUNGLE HAZARDS
     val RED_EVENTS: List<TileEvent> = listOf(
-        TileEvent("R01", TileType.RED, "Quicksand Pit", "Sink in! Move back 3 tiles unless holding a Rope.", setOf("TRAP", "TERRAIN"), EventEffectType.MOVE_DELTA, -3, sfxKey = "tile_red", rarity = CardRarity.COMMON, artResName = "card_r_quicksand"),
+        TileEvent(
+            "R01", TileType.RED, "Quicksand Pit",
+            "The ground swallows your boots! Pull free fast or wait patiently for sturdy vines.",
+            setOf("TRAP", "TERRAIN", "CHOICE"), EventEffectType.CHOICE_ONLY, -3, sfxKey = "tile_red",
+            choices = listOf(
+                EventChoice("struggle", "Pull Free", "50% escape safe / 50% sink -4 tiles", isRisky = true),
+                EventChoice("brace", "Wait for Vines", "Guaranteed -2 tiles")
+            ),
+            rarity = CardRarity.COMMON, artResName = "card_r_quicksand"
+        ),
         TileEvent("R02", TileType.RED, "Venomous Viper", "Lose 1 Heart and gain Poisoned (lose 20G next 2 turns).", setOf("POISON", "BEAST"), EventEffectType.HEART_DELTA, -1, statusApplied = StatusType.POISONED, statusTurns = 2, sfxKey = "beast_roar", rarity = CardRarity.RARE, artResName = "card_r_viper"),
         TileEvent("R03", TileType.RED, "Carnivorous Vines", "Gain Rooted — skip your next movement roll.", setOf("PLANT", "TRAP"), EventEffectType.ADD_STATUS, 0, statusApplied = StatusType.ROOTED, statusTurns = 1, sfxKey = "tile_red", rarity = CardRarity.COMMON, artResName = "img_event_hazard"),
         TileEvent("R04", TileType.RED, "Monsoon Mudslide", "Slide back 4 tiles; sets Global Weather to Monsoon (2 rounds).", setOf("WEATHER", "TERRAIN"), EventEffectType.MOVE_DELTA, -4, weatherApplied = GlobalWeather.MONSOON, sfxKey = "weather_thunder", rarity = CardRarity.RARE, artResName = "card_r_bridge"),
         TileEvent("R05", TileType.RED, "Stampeding Rhinos", "Knocked back 5 tiles; nearby rivals also slide back 2 tiles.", setOf("BEAST", "STAMPEDE"), EventEffectType.STAMPEDE_KNOCK, -5, sfxKey = "beast_roar", rarity = CardRarity.EPIC, artResName = "card_r_rhino"),
-        TileEvent("R06", TileType.RED, "Cursed Idol", "Gain Hexed — your next Green tile acts as a Red tile.", setOf("CURSE", "MAGIC"), EventEffectType.ADD_STATUS, 0, statusApplied = StatusType.HEXED, statusTurns = 3, sfxKey = "tile_red", rarity = CardRarity.CURSED, artResName = "card_r_eclipse"),
+        TileEvent(
+            "R06", TileType.RED, "Cursed Idol",
+            "A gleaming emerald idol hums with dark magic. Pocket the fortune or leave it untouched?",
+            setOf("CURSE", "MAGIC", "CHOICE"), EventEffectType.CHOICE_ONLY, 0, sfxKey = "tile_red",
+            choices = listOf(
+                EventChoice("pocket", "Pocket the Idol", "+120G, but gain Hexed (3 turns)", isRisky = true),
+                EventChoice("leave", "Leave It", "Safe — no reward, no curse")
+            ),
+            rarity = CardRarity.CURSED, artResName = "card_r_eclipse"
+        ),
         TileEvent("R07", TileType.RED, "Swarm of Hornets", "Lose 1 Heart and move back 2 tiles.", setOf("BEAST", "POISON"), EventEffectType.HEART_DELTA, -1, moveDelta = -2, sfxKey = "heart_lose", rarity = CardRarity.COMMON, artResName = "card_r_viper"),
         TileEvent("R08", TileType.RED, "Dart Trap", "Lose 1 Heart unless shielded against poison darts.", setOf("TRAP", "POISON"), EventEffectType.HEART_DELTA, -1, sfxKey = "trap_snap", rarity = CardRarity.COMMON, artResName = "img_event_hazard"),
-        TileEvent("R09", TileType.RED, "Thieving Monkeys", "Lose 1 random Inventory item (or 60 Gold if empty).", setOf("BEAST", "THEFT"), EventEffectType.REMOVE_ITEM, -60, sfxKey = "beast_roar", rarity = CardRarity.COMMON, artResName = "card_r_jaguar"),
-        TileEvent("R10", TileType.RED, "Collapsing Rope Bridge", "Plunge back 6 tiles down the canyon.", setOf("TERRAIN", "FALL"), EventEffectType.MOVE_DELTA, -6, sfxKey = "tile_red", rarity = CardRarity.RARE, artResName = "card_r_bridge"),
+        TileEvent(
+            "R09", TileType.RED, "Thieving Monkeys",
+            "A troop descends on your pack! Fight them off or toss coins as a distraction.",
+            setOf("BEAST", "THEFT", "CHOICE"), EventEffectType.CHOICE_ONLY, -60, sfxKey = "beast_roar",
+            choices = listOf(
+                EventChoice("shoo", "Fight Them Off", "50% keep all / 50% lose 1 item or 70G", isRisky = true),
+                EventChoice("bribe", "Toss Coins", "Lose 45G safely, keep all gear")
+            ),
+            rarity = CardRarity.COMMON, artResName = "card_r_jaguar"
+        ),
+        TileEvent(
+            "R10", TileType.RED, "Collapsing Rope Bridge",
+            "Planks snap under your weight! Sprint for the far ledge or backtrack carefully.",
+            setOf("TERRAIN", "FALL", "CHOICE"), EventEffectType.CHOICE_ONLY, -6, sfxKey = "tile_red",
+            choices = listOf(
+                EventChoice("sprint", "Sprint Across", "50% leap +2 tiles / 50% fall -6", isRisky = true),
+                EventChoice("detour", "Careful Detour", "Guaranteed -2 tiles")
+            ),
+            rarity = CardRarity.RARE, artResName = "card_r_bridge"
+        ),
         TileEvent("R11", TileType.RED, "Blood-Moon Eclipse", "Sets Global Weather to Eclipse (2 rounds: Red penalties +1).", setOf("WEATHER", "CURSE"), EventEffectType.SET_WEATHER, 2, weatherApplied = GlobalWeather.ECLIPSE, sfxKey = "weather_thunder", rarity = CardRarity.CURSED, artResName = "card_r_eclipse"),
-        TileEvent("R12", TileType.RED, "Spiked Pitfall", "Lose 1 Heart and drop 40 Gold into the pit.", setOf("TRAP", "FALL"), EventEffectType.HEART_DELTA, -1, goldDelta = -40, sfxKey = "trap_snap", rarity = CardRarity.RARE, artResName = "card_r_quicksand"),
+        TileEvent(
+            "R12", TileType.RED, "Spiked Pitfall",
+            "Wooden spikes gleam below a cracked floor. Leap across or spend gold anchoring a detour?",
+            setOf("TRAP", "FALL", "CHOICE"), EventEffectType.CHOICE_ONLY, -1, goldDelta = -40, sfxKey = "trap_snap",
+            choices = listOf(
+                EventChoice("leap", "Leap the Gap", "50% dodge safe / 50% -1 ♥ & -40G", isRisky = true),
+                EventChoice("climb", "Climb Around", "Lose 40G safely, keep Hearts")
+            ),
+            rarity = CardRarity.RARE, artResName = "card_r_quicksand"
+        ),
         TileEvent("R13", TileType.RED, "Hypnotic Spores", "Gain Confused — your next dice roll moves you backward.", setOf("PLANT", "POISON"), EventEffectType.ADD_STATUS, 0, statusApplied = StatusType.CONFUSED, statusTurns = 1, sfxKey = "tile_red", rarity = CardRarity.CURSED, artResName = "img_event_hazard"),
-        TileEvent("R14", TileType.RED, "Jaguar Ambush", "Lose 1 Heart; if alone on your tile, retreat 3 tiles.", setOf("BEAST", "AMBUSH"), EventEffectType.HEART_DELTA, -1, moveDelta = -3, sfxKey = "beast_roar", rarity = CardRarity.RARE, artResName = "card_r_jaguar"),
-        TileEvent("R15", TileType.RED, "Rotting Backpack", "Discard your oldest item and lose 30 Gold.", setOf("LOSS", "CURSE"), EventEffectType.REMOVE_ITEM, -30, sfxKey = "tile_red", rarity = CardRarity.COMMON, artResName = "card_r_quicksand"),
+        TileEvent(
+            "R14", TileType.RED, "Jaguar Ambush",
+            "Golden eyes lock onto you from the branches! Stand your ground or sprint back down the trail.",
+            setOf("BEAST", "AMBUSH", "CHOICE"), EventEffectType.CHOICE_ONLY, -1, moveDelta = -3, sfxKey = "beast_roar",
+            choices = listOf(
+                EventChoice("stand", "Stand Ground", "50% scare off / 50% -1 ♥ & -3 tiles", isRisky = true),
+                EventChoice("flee", "Sprint Back", "Avoid Heart loss, retreat -3 tiles")
+            ),
+            rarity = CardRarity.RARE, artResName = "card_r_jaguar"
+        ),
+        TileEvent(
+            "R15", TileType.RED, "Rotting Backpack",
+            "Mildew ruins your straps! Try salvaging your relics or dump loose coins to patch it.",
+            setOf("LOSS", "CURSE", "CHOICE"), EventEffectType.CHOICE_ONLY, -30, sfxKey = "tile_red",
+            choices = listOf(
+                EventChoice("salvage", "Salvage Gear", "50% save all / 50% lose item & 40G", isRisky = true),
+                EventChoice("dump", "Patch with Gold", "Pay 30G safely, keep all gear")
+            ),
+            rarity = CardRarity.COMMON, artResName = "card_r_quicksand"
+        ),
         TileEvent("R16", TileType.RED, "Flash Flood", "Move back 3 tiles; all explorers behind you retreat 1 tile.", setOf("WEATHER", "WATER"), EventEffectType.FLASH_FLOOD, -3, sfxKey = "weather_thunder", rarity = CardRarity.RARE, artResName = "card_r_bridge"),
         TileEvent("R17", TileType.RED, "Bramble Thicket", "Next turn, roll only 1 die instead of 2 (Slowed).", setOf("PLANT", "TERRAIN"), EventEffectType.ADD_STATUS, 0, statusApplied = StatusType.SLOWED, statusTurns = 1, sfxKey = "tile_red", rarity = CardRarity.COMMON, artResName = "img_event_hazard"),
-        TileEvent("R18", TileType.RED, "Ancient Toll Gate", "Pay 80 Gold to pass safely, or move back 4 tiles.", setOf("LOSS", "RUINS"), EventEffectType.TOLL_GATE, -80, secondaryMagnitude = -4, sfxKey = "tile_red", rarity = CardRarity.RARE, artResName = "card_r_boulder"),
+        TileEvent(
+            "R18", TileType.RED, "Ancient Toll Gate",
+            "Stone guardians demand tribute. Pay 80G for safe passage and supplies, or sneak through the shadows.",
+            setOf("LOSS", "RUINS", "CHOICE"), EventEffectType.CHOICE_ONLY, -80, secondaryMagnitude = -4, sfxKey = "tile_red",
+            choices = listOf(
+                EventChoice("pay", "Pay 80G Toll", "Safe passage & +1 Tactical Charge"),
+                EventChoice("sneak", "Sneak Past", "Risk -1 ♥ or retreat -4 tiles", isRisky = true)
+            ),
+            rarity = CardRarity.RARE, artResName = "card_r_boulder"
+        ),
         TileEvent("R19", TileType.RED, "Fever Mist", "Lose 1 Heart and silence your Active Ability for 2 turns.", setOf("POISON", "WEATHER"), EventEffectType.HEART_DELTA, -1, statusApplied = StatusType.SILENCED, statusTurns = 2, sfxKey = "heart_lose", rarity = CardRarity.CURSED, artResName = "card_r_eclipse"),
-        TileEvent("R20", TileType.RED, "Rolling Boulder", "Move back 5 tiles as ancient stone tumbles behind you.", setOf("TRAP", "RUINS"), EventEffectType.MOVE_DELTA, -5, sfxKey = "trap_snap", rarity = CardRarity.EPIC, artResName = "card_r_boulder"),
+        TileEvent(
+            "R20", TileType.RED, "Rolling Boulder",
+            "A giant carved sphere thunders behind you! Try outrunning it or dive into a tight alcove.",
+            setOf("TRAP", "RUINS", "CHOICE"), EventEffectType.CHOICE_ONLY, -5, sfxKey = "trap_snap",
+            choices = listOf(
+                EventChoice("outrun", "Outrun It", "50% leap +1 tile / 50% knocked -5", isRisky = true),
+                EventChoice("duck", "Duck in Alcove", "Guaranteed -2 tiles")
+            ),
+            rarity = CardRarity.EPIC, artResName = "card_r_boulder"
+        ),
         TileEvent("R21", TileType.RED, "Leech Bog", "Lose 50 Gold and gain Slowed for 1 turn.", setOf("WATER", "BEAST"), EventEffectType.GOLD_DELTA, -50, statusApplied = StatusType.SLOWED, statusTurns = 1, sfxKey = "tile_red", rarity = CardRarity.COMMON, artResName = "card_r_quicksand"),
         TileEvent("R22", TileType.RED, "Shattered Compass", "Next turn, your movement roll is capped at 4.", setOf("LOSS", "CURSE"), EventEffectType.ADD_STATUS, 0, statusApplied = StatusType.CAPPED_FOUR, statusTurns = 1, sfxKey = "tile_red", rarity = CardRarity.COMMON, artResName = "card_r_boulder"),
         TileEvent("R23", TileType.RED, "Quake Fissure", "You retreat 3 tiles; rivals within 3 tiles retreat 2.", setOf("TERRAIN", "QUAKE"), EventEffectType.QUAKE, -3, sfxKey = "weather_thunder", rarity = CardRarity.EPIC, artResName = "card_r_boulder"),
-        TileEvent("R24", TileType.RED, "Shadow Stalker", "Lose 1 Heart unless carrying an Explorers' Torch.", setOf("AMBUSH", "CURSE"), EventEffectType.HEART_DELTA, -1, sfxKey = "beast_roar", rarity = CardRarity.RARE, artResName = "card_r_jaguar"),
+        TileEvent(
+            "R24", TileType.RED, "Shadow Stalker",
+            "Cold claws scrape the stone behind you! Confront it (Torch repels free) or slip away.",
+            setOf("AMBUSH", "CURSE", "CHOICE"), EventEffectType.CHOICE_ONLY, -1, sfxKey = "beast_roar",
+            choices = listOf(
+                EventChoice("confront", "Confront It", "Torch saves free; else 50% -1 ♥", isRisky = true),
+                EventChoice("retreat", "Back Away", "Avoid Heart loss, retreat -3 tiles")
+            ),
+            rarity = CardRarity.RARE, artResName = "card_r_jaguar"
+        ),
         TileEvent("R25", TileType.RED, "Temple Guardian's Wrath", "Hurled back to the previous Red tile (min -3, max -8).", setOf("RUINS", "CURSE"), EventEffectType.PREV_RED, -5, sfxKey = "weather_thunder", rarity = CardRarity.CURSED, artResName = "card_r_eclipse"),
         // 8 NEW Red Hazards (Zone 4 / Boss-tier additions to reach 33 Red!)
-        TileEvent("R26", TileType.RED, "Obsidian Spikes", "Sharp temple traps! Lose 1 Heart and drop 35 Gold.", setOf("TRAP", "RUINS"), EventEffectType.HEART_DELTA, -1, goldDelta = -35, sfxKey = "trap_snap", rarity = CardRarity.RARE, artResName = "card_r_boulder"),
+        TileEvent(
+            "R26", TileType.RED, "Obsidian Spikes",
+            "Razor temple shards burst from the floor! Vault over them or pry past carefully.",
+            setOf("TRAP", "RUINS", "CHOICE"), EventEffectType.CHOICE_ONLY, -1, goldDelta = -35, sfxKey = "trap_snap",
+            choices = listOf(
+                EventChoice("vault", "Vault Over", "50% clear safe / 50% -1 ♥ & -35G", isRisky = true),
+                EventChoice("pry", "Pry Slowly", "Lose 40G safely, keep Hearts")
+            ),
+            rarity = CardRarity.RARE, artResName = "card_r_boulder"
+        ),
         TileEvent("R27", TileType.RED, "Razor Canopy Gale", "Howling wind whips you back 4 tiles into the gorge.", setOf("WEATHER", "FALL"), EventEffectType.MOVE_DELTA, -4, weatherApplied = GlobalWeather.MONSOON, sfxKey = "weather_thunder", rarity = CardRarity.RARE, artResName = "card_r_bridge"),
         TileEvent("R28", TileType.RED, "Stone Anaconda", "Crushing coils! Gain Rooted and lose 25 Gold.", setOf("BEAST", "TRAP"), EventEffectType.GOLD_DELTA, -25, statusApplied = StatusType.ROOTED, statusTurns = 1, sfxKey = "beast_roar", rarity = CardRarity.RARE, artResName = "card_r_viper"),
-        TileEvent("R29", TileType.RED, "Chasm Collapse", "The ridge crumbles — plummet back 5 tiles!", setOf("TERRAIN", "FALL"), EventEffectType.MOVE_DELTA, -5, sfxKey = "weather_thunder", rarity = CardRarity.EPIC, artResName = "card_r_bridge"),
+        TileEvent(
+            "R29", TileType.RED, "Chasm Collapse",
+            "The final ridge fractures beneath your feet! Leap the gap or anchor down safely.",
+            setOf("TERRAIN", "FALL", "CHOICE"), EventEffectType.CHOICE_ONLY, -5, sfxKey = "weather_thunder",
+            choices = listOf(
+                EventChoice("jump", "Leap the Ridge", "50% surge +2 / 50% plummet -5", isRisky = true),
+                EventChoice("anchor", "Anchor Down", "Guaranteed -2 tiles")
+            ),
+            rarity = CardRarity.EPIC, artResName = "card_r_bridge"
+        ),
         TileEvent("R30", TileType.RED, "Phantom Ambush", "Spectral claws slash you for 1 Heart and Hexed.", setOf("CURSE", "AMBUSH"), EventEffectType.HEART_DELTA, -1, statusApplied = StatusType.HEXED, statusTurns = 2, sfxKey = "beast_roar", rarity = CardRarity.CURSED, artResName = "card_r_jaguar"),
         TileEvent("R31", TileType.RED, "Warthog Charge", "Blindsided! Knocked back 4 tiles; lose 20 Gold.", setOf("BEAST", "STAMPEDE"), EventEffectType.MOVE_DELTA, -4, secondaryMagnitude = -20, sfxKey = "beast_roar", rarity = CardRarity.COMMON, artResName = "card_r_rhino"),
         TileEvent("R32", TileType.RED, "Sinking Altar", "Cursed masonry drops you back 3 tiles & Slows you.", setOf("RUINS", "CURSE"), EventEffectType.MOVE_DELTA, -3, statusApplied = StatusType.SLOWED, statusTurns = 1, sfxKey = "trap_snap", rarity = CardRarity.RARE, artResName = "card_r_quicksand"),

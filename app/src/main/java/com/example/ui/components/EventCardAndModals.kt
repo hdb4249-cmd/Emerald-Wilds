@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,8 +31,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,13 +64,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,6 +107,7 @@ import com.example.domain.model.ExpeditionSite
 import com.example.domain.model.ExpeditionSites
 import com.example.domain.model.GameSpeed
 import com.example.domain.model.GameState
+import com.example.domain.model.PendingCardKind
 import com.example.domain.model.PendingCardState
 import com.example.domain.model.PlayerState
 import com.example.domain.model.TacticalActionType
@@ -162,11 +170,15 @@ fun EventCardModal(
         CardRarity.CURSED -> Color(0xFFFF8F8B)
     }
     val (categoryLabel, categoryIcon, categoryColor) = eventCategoryBadge(pending.event)
-    val headerLabel = when (pending.event.color) {
-        TileType.RED -> "HAZARD CARD"
-        TileType.GREEN -> "BOON CARD"
-        TileType.BLUE -> "MYSTERY CARD"
-        else -> "CAMP EVENT"
+    val headerLabel = when (pending.kind) {
+        PendingCardKind.CAMPFIRE_BAZAAR -> "CAMPFIRE BAZAAR"
+        PendingCardKind.JUNGLE_CLASH -> "JUNGLE CLASH"
+        PendingCardKind.TILE_EVENT -> when (pending.event.color) {
+            TileType.RED -> "HAZARD CARD"
+            TileType.GREEN -> "BOON CARD"
+            TileType.BLUE -> "MYSTERY CARD"
+            else -> "CAMP EVENT"
+        }
     }
 
     val flipRotation = remember(pending.event.id) { Animatable(-68f) }
@@ -559,7 +571,10 @@ fun EventCardModal(
                                     .fillMaxWidth()
                                     .testTag("event_continue_button")
                             )
-                            if (!adRerollUsed && pending.tileIndex in 1 until BoardGenerator.TOTAL_TILES) {
+                            if (!adRerollUsed &&
+                                pending.kind == PendingCardKind.TILE_EVENT &&
+                                pending.tileIndex in 1 until BoardGenerator.TOTAL_TILES
+                            ) {
                                 JewelActionButton(
                                     text = "RE-ROLL (WATCH AD)",
                                     isGoldStyle = true,
@@ -1155,30 +1170,212 @@ private fun SettingRow(label: String, checked: Boolean, onChanged: (Boolean) -> 
     }
 }
 
+private data class GuidePage(
+    val title: String,
+    val badge: String,
+    val body: String,
+    val imageRes: Int
+)
+
+/**
+ * 4-slide visual "How to Play" guide styled with the carved mahogany/bronze panel
+ * and spring-animated JewelActionButton theme.
+ */
 @Composable
-fun HowToPlayDialog(onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss) {
-        CarvedWoodPanel(cornerRadius = 20.dp, borderColor = EmeraldGlow, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+fun HowToPlayDialog(
+    onDismiss: () -> Unit,
+    siteArtRes: Int = R.drawable.img_board_emerald_1798479702586
+) {
+    val pages = remember(siteArtRes) {
+        listOf(
+            GuidePage(
+                title = "Roll & Climb the Trail",
+                badge = "STEP 1 OF 4",
+                body = "Tap ROLL DICE to race toward Tile #100 (or #50 in Sprint). Green Boons grant gold and relics, Red Hazards bring jungle dangers, and Blue Mystery stones trigger wild surprises.",
+                imageRes = R.drawable.guide_1_tiles
+            ),
+            GuidePage(
+                title = "Gear Relics & 19 Combos",
+                badge = "STEP 2 OF 4",
+                body = "Carry up to 3 Gear Relics at once. Matching gear automatically intercepts hazards and triggers 19 secret combos—turning deadly ambushes into bonus gold and forward leaps.",
+                imageRes = R.drawable.guide_2_combos
+            ),
+            GuidePage(
+                title = "Gates, Traps & Tactics",
+                badge = "STEP 3 OF 4",
+                body = "Crossing Milestone Gates (#25, #50, #75) awards bonus gold and camp rest. Spend Tactics charges to plant hidden snare traps, sabotage rivals, or fire your Explorer's unique power.",
+                imageRes = R.drawable.guide_3_tactics
+            ),
+            GuidePage(
+                title = "Handheld or Tabletop Flat",
+                badge = "STEP 4 OF 4",
+                body = "Play solo against Smart Bots or pass-and-play with friends. Switch between Handheld and Tabletop (Flat) anytime from the top bar so everyone gets their own facing controls.",
+                imageRes = siteArtRes
+            )
+        )
+    }
+
+    val pagerState = rememberPagerState(pageCount = { pages.size })
+    val scope = rememberCoroutineScope()
+    val isLastPage = pagerState.currentPage == pages.lastIndex
+    val context = LocalContext.current
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        CarvedWoodPanel(
+            cornerRadius = 22.dp,
+            borderColor = BrightGold,
+            contentPadding = PaddingValues(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .padding(horizontal = 16.dp, vertical = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("EXPEDITION GUIDE", style = MaterialTheme.typography.titleLarge, color = BrightGold)
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_close), tint = ParchmentLight)
+                    Text(
+                        text = "HOW TO PLAY",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = BrightGold,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("guide_skip_button")
+                    ) {
+                        Text(
+                            text = "SKIP",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ParchmentMid,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
-                GuideBullet("100-Tile S-Curve", "Scroll across 4 lush jungle zones to reach Tile #100 (Heart of the Temple) first — or be the last explorer standing!")
-                GuideBullet("Permanent Elimination", "If an explorer drops to 0 Hearts, they are permanently eliminated and their turns are skipped. Last survivor wins!")
-                GuideBullet("99 Unique Cards", "Every tile #1–99 holds its own named card: 33 Red Hazards · 33 Green Boons · 33 Blue Mysteries!")
-                GuideBullet("Pre-Roll Tactics", "Once per turn, spend 1 Charge or Gold to Help, Backstab, Obstruct, or Set Traps. Charges refresh every 4 rounds!")
-                GuideBullet("Dual Abilities", "Every explorer has a Passive Perk AND a cooldown Active Ability button.")
-                GuideBullet("Combo Engine", "19 synergies chain Items, Buffs, Weather, and Passives for massive rewards!")
-                GuideBullet("Game Speed", "Tap the speed chip (1x / 1.5x / 2x) on the board or inside Settings to adjust animation and bot pacing.")
+
                 Spacer(modifier = Modifier.height(6.dp))
-                JewelActionButton(text = "GOT IT", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxWidth()
+                ) { index ->
+                    val page = pages[index]
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MahoganyDark)
+                                .border(1.5.dp, AntiqueGold, RoundedCornerShape(14.dp))
+                        ) {
+                            val req = remember(page.imageRes) {
+                                ImageRequest.Builder(context)
+                                    .data(page.imageRes)
+                                    .size(960, 540)
+                                    .crossfade(true)
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = req,
+                                contentDescription = page.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(BrightGold)
+                                    .border(1.dp, MahoganyDark, RoundedCornerShape(7.dp))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = page.badge,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = MahoganyDark,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Text(
+                            text = page.title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = ParchmentLight,
+                            fontWeight = FontWeight.ExtraBold,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = page.body,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ParchmentMid,
+                            lineHeight = 20.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Pager indicator dots
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(pages.size) { dotIndex ->
+                        val active = dotIndex == pagerState.currentPage
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .height(7.dp)
+                                .width(if (active) 22.dp else 7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (active) BrightGold else CarvedBronze.copy(alpha = 0.55f)
+                                )
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                JewelActionButton(
+                    text = if (isLastPage) "GOT IT, LET'S PLAY!" else "NEXT",
+                    isGoldStyle = !isLastPage,
+                    onClick = {
+                        if (isLastPage) {
+                            onDismiss()
+                        } else {
+                            scope.launch {
+                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("guide_next_button")
+                )
             }
         }
     }

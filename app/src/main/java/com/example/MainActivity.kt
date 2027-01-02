@@ -38,7 +38,11 @@ import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +70,7 @@ import com.example.ui.components.PlayerInspectDialog
 import com.example.ui.components.SettingsDialog
 import com.example.ui.components.TacticsActionDialog
 import com.example.ui.components.VaultDialog
+import com.example.ui.components.siteBoardArtRes
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.MainBoardScreen
 import com.example.ui.screens.TitleScreen
@@ -196,6 +201,15 @@ fun EmeraldWildsApp(
     val recentMatches by viewModel.recentMatches.collectAsStateWithLifecycle()
     val todayEpoch = viewModel.currentEpochDay()
 
+    // Auto-open the visual How to Play guide once on a brand-new player's first match
+    var hasAutoShownGuide by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(uiState.screen, progress.totalMatches) {
+        if (uiState.screen == AppScreen.GAME && progress.totalMatches == 0 && !hasAutoShownGuide) {
+            hasAutoShownGuide = true
+            viewModel.setHowToPlayVisible(true)
+        }
+    }
+
     // Proper Back navigation across custom screen states
     BackHandler(
         enabled = uiState.screen != AppScreen.TITLE ||
@@ -268,6 +282,7 @@ fun EmeraldWildsApp(
                     onOpenLog = { viewModel.setMatchLogVisible(true) },
                     onCycleSpeed = viewModel::cycleGameSpeed,
                     onTogglePlayMode = viewModel::togglePlayMode,
+                    onSelectDoublesChoice = viewModel::selectDoublesChoice,
                     onInspectPlayer = viewModel::inspectPlayer,
                     onPeekTile = viewModel::peekTile,
                     equippedDiceSkin = progress.equippedDiceSkin,
@@ -381,7 +396,11 @@ fun EmeraldWildsApp(
         }
 
         if (uiState.showHowToPlayDialog) {
-            HowToPlayDialog(onDismiss = { viewModel.setHowToPlayVisible(false) })
+            val activeSiteId = if (uiState.screen == AppScreen.GAME) uiState.gameState.siteId else uiState.selectedSiteId
+            HowToPlayDialog(
+                siteArtRes = siteBoardArtRes(activeSiteId),
+                onDismiss = { viewModel.setHowToPlayVisible(false) }
+            )
         }
 
         if (uiState.showMatchLogDialog) {

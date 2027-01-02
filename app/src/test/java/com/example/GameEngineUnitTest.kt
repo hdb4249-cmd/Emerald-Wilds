@@ -808,29 +808,37 @@ class GameEngineUnitTest {
             LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
         )
         val base = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 10L)
+        // R12 is now a 2-choice dilemma: landing enters CHOICE_PENDING, "climb" pays 40G safely keeping Hearts
         val r12State = base.copy(
             boardTiles = base.boardTiles.map { if (it.index == 10) it.copy(type = TileType.RED, assignedEventId = r12.id) else it },
             players = base.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 10, gold = 90, hearts = 3) else p }
         )
-        val afterR12 = GameEngine.resolveTileLanding(r12State)
-        assertEquals(2, afterR12.players[0].hearts)
-        assertEquals(50, afterR12.players[0].gold)
-        assertEquals(10, afterR12.players[0].tileIndex)
+        val pendingR12 = GameEngine.resolveTileLanding(r12State)
+        assertEquals(TurnPhase.CHOICE_PENDING, pendingR12.turnPhase)
+        val afterClimb = GameEngine.resolveChoiceCard(pendingR12, "climb")
+        assertEquals(3, afterClimb.players[0].hearts)
+        assertEquals(50, afterClimb.players[0].gold)
+        assertEquals(10, afterClimb.players[0].tileIndex)
 
-        // R14: sharing tile with rival avoids the -3 retreat
-        val r14Shared = base.copy(
+        // R14 is now a 2-choice dilemma: "flee" avoids Heart loss and retreats 3 tiles
+        val r14State = base.copy(
             boardTiles = base.boardTiles.map { if (it.index == 10) it.copy(type = TileType.RED, assignedEventId = r14.id) else it },
-            players = base.players.map { it.copy(tileIndex = 10, hearts = 3) }
+            players = base.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 10, hearts = 3) else p.copy(tileIndex = 2) }
         )
-        val afterShared = GameEngine.resolveTileLanding(r14Shared)
-        assertEquals(10, afterShared.players[0].tileIndex)
+        val pendingR14 = GameEngine.resolveTileLanding(r14State)
+        assertEquals(TurnPhase.CHOICE_PENDING, pendingR14.turnPhase)
+        val afterFlee = GameEngine.resolveChoiceCard(pendingR14, "flee")
+        assertEquals(3, afterFlee.players[0].hearts)
+        assertEquals(7, afterFlee.players[0].tileIndex)
 
-        // R14: alone on tile retreats 3 tiles
-        val r14Alone = r14Shared.copy(
-            players = r14Shared.players.mapIndexed { idx, p -> if (idx == 1) p.copy(tileIndex = 2) else p }
+        // R07 remains auto-resolving HEART_DELTA with -2 moveDelta
+        val r07State = base.copy(
+            boardTiles = base.boardTiles.map { if (it.index == 10) it.copy(type = TileType.RED, assignedEventId = r07.id) else it },
+            players = base.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 10, hearts = 3) else p.copy(tileIndex = 2) }
         )
-        val afterAlone = GameEngine.resolveTileLanding(r14Alone)
-        assertEquals(7, afterAlone.players[0].tileIndex)
+        val afterR07 = GameEngine.resolveTileLanding(r07State, random = Random(1))
+        assertEquals(2, afterR07.players[0].hearts)
+        assertEquals(8, afterR07.players[0].tileIndex)
     }
 
     @Test
@@ -921,4 +929,173 @@ class GameEngineUnitTest {
         assertEquals(startGold + GameEngine.GATE_BONUS_GOLD * 2, afterWarp.players[0].gold)
         assertEquals(2, afterWarp.floatingPopups.size)
     }
+
+    @Test
+    fun campfireBazaarTriggersPerPlayerAndResolvesAllThreeChoices() {
+        val seats = listOf(
+            LobbySeatConfig(0, "P1", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        var state = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 31L)
+        state = GameEngine.recordBazaarGateCrossing(state, 0, 25)
+        assertEquals(25, state.pendingBazaarGate)
+        // Repeat crossing for same player does not re-queue
+        val again = GameEngine.recordBazaarGateCrossing(state.copy(pendingBazaarGate = null), 0, 25)
+        assertNull(again.pendingBazaarGate)
+        // Second player still gets their own Bazaar visit at gate #25
+        val p2Queued = GameEngine.recordBazaarGateCrossing(again, 1, 25)
+        assertEquals(25, p2Queued.pendingBazaarGate)
+
+        // Test Rest & Mend (40G -> +1 heart & cleanse Poison/Hex)
+        val damaged = state.copy(
+            players = state.players.mapIndexed { idx, p ->
+                if (idx == 0) p.copy(tileIndex = 25, gold = 120, hearts = 2, statuses = listOf(StatusEffect(StatusType.POISONED, 2), StatusEffect(StatusType.HEXED, 2)))
+                else p
+            }
+        )
+        val bazaar = GameEngine.buildCampfireBazaarState(damaged, 25)
+        assertEquals(TurnPhase.CHOICE_PENDING, bazaar.turnPhase)
+        val afterRest = GameEngine.resolveChoiceCard(bazaar, "rest")
+        assertEquals(80, afterRest.players[0].gold)
+        assertEquals(3, afterRest.players[0].hearts)
+        assertFalse(afterRest.players[0].hasStatus(StatusType.POISONED))
+        assertFalse(afterRest.players[0].hasStatus(StatusType.HEXED))
+
+        // Test Smuggler with full bag grants Swift +2
+        val fullBag = damaged.copy(
+            players = damaged.players.mapIndexed { idx, p ->
+                if (idx == 0) p.copy(inventory = listOf(ItemType.MACHETE, ItemType.ROPE, ItemType.TORCH))
+                else p
+            }
+        )
+        val afterSmuggler = GameEngine.resolveChoiceCard(GameEngine.buildCampfireBazaarState(fullBag, 25), "smuggler")
+        assertEquals(50, afterSmuggler.players[0].gold)
+        assertTrue(afterSmuggler.players[0].hasStatus(StatusType.SWIFT))
+
+        // Test Press On (free +2 tiles)
+        val afterPress = GameEngine.resolveChoiceCard(GameEngine.buildCampfireBazaarState(damaged, 25), "press_on")
+        assertEquals(27, afterPress.players[0].tileIndex)
+        assertEquals(120, afterPress.players[0].gold)
+    }
+
+    @Test
+    fun controlledStepDoublesChoiceAndBotTrapAvoidance() {
+        val seats = listOf(
+            LobbySeatConfig(0, "Bot", ExplorerType.SAFARI_SCOUT, true, BotDifficulty.TACTICAL),
+            LobbySeatConfig(1, "P2", ExplorerType.RELIC_HUNTER, false)
+        )
+        var state = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 41L)
+        state = state.copy(
+            players = state.players.mapIndexed { idx, p -> if (idx == 0) p.copy(tileIndex = 10) else p },
+            traps = listOf(com.example.domain.model.PlacedTrap(tileIndex = 18, ownerId = 1, ownerName = "P2", ownerColorHex = 0xFFFFD66B, type = TrapType.SNARE_TRAP))
+        )
+        val outcome = com.example.engine.DiceRollOutcome(4, 4, 8, true, "", "4 + 4 = 8")
+        val choice = GameEngine.buildDoublesChoice(state, 0, outcome)
+        assertEquals(18, choice.fullTile)
+        assertEquals(14, choice.halfTile)
+        assertEquals("Trap!", choice.fullBadge)
+        // Tactical bot should dodge the trap on #18 by picking Controlled Step (#14)
+        assertFalse(GameEngine.chooseBotDoublesMove(state, state.players[0], choice))
+    }
+
+    @Test
+    fun jungleClashTargetsBountyHolderAndResolvesDuelAndTruce() {
+        val seats = listOf(
+            LobbySeatConfig(0, "Challenger", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "RichRival", ExplorerType.RELIC_HUNTER, false),
+            LobbySeatConfig(2, "BountyLeader", ExplorerType.MAPMAKER, false)
+        )
+        val state = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 51L).copy(
+            bountyPlayerId = 2,
+            players = listOf(
+                PlayerState(0, "Challenger", ExplorerType.SAFARI_SCOUT, tileIndex = 30, gold = 100, tacticalCharges = 0),
+                PlayerState(1, "RichRival", ExplorerType.RELIC_HUNTER, tileIndex = 30, gold = 400),
+                PlayerState(2, "BountyLeader", ExplorerType.MAPMAKER, tileIndex = 30, gold = 150)
+            )
+        )
+        // Must auto-target Bounty holder even though RichRival has more gold
+        val target = GameEngine.findClashTarget(state, 0, 30)
+        assertNotNull(target)
+        assertEquals(2, target?.id)
+
+        // Gates and Start tile never trigger Clash
+        assertNull(GameEngine.findClashTarget(state.copy(players = state.players.map { it.copy(tileIndex = 25) }), 0, 25))
+        assertNull(GameEngine.findClashTarget(state.copy(players = state.players.map { it.copy(tileIndex = 0) }), 0, 0))
+
+        // Truce grants +20G and +1 Charge to both
+        val clashState = GameEngine.buildJungleClashState(state, target!!)
+        val afterTruce = GameEngine.resolveChoiceCard(clashState, "truce")
+        assertEquals(120, afterTruce.players[0].gold)
+        assertEquals(170, afterTruce.players[2].gold)
+        assertEquals(1, afterTruce.players[0].tacticalCharges)
+
+        // Duel resolves cleanly with knockback -2 and gold transfer (+75G bounty if challenger wins)
+        val afterDuel = GameEngine.resolveChoiceCard(clashState, "duel", random = Random(2))
+        val p0Moved = afterDuel.players[0].tileIndex == 28
+        val p2Moved = afterDuel.players[2].tileIndex == 28
+        assertTrue("Exactly one duelist should be knocked back 2 tiles", p0Moved xor p2Moved)
+    }
+
+    @Test
+    fun allTwelveHazardDilemmasResolveAndTempleAwakensWorks() {
+        val dilemmaIds = listOf("R01", "R06", "R09", "R10", "R12", "R14", "R15", "R18", "R20", "R24", "R26", "R29")
+        dilemmaIds.forEach { id ->
+            val ev = TileEventRegistry.byId(id)
+            assertNotNull("Missing event $id", ev)
+            assertEquals("Expected 2 choices on $id", 2, ev!!.choices.size)
+        }
+
+        // Temple threshold checks
+        assertEquals(82, MatchLength.FULL_100.templeThresholdTile)
+        assertEquals(41, MatchLength.SPRINT_50.templeThresholdTile)
+
+        val seats = listOf(
+            LobbySeatConfig(0, "Leader", ExplorerType.SAFARI_SCOUT, false),
+            LobbySeatConfig(1, "Trailer", ExplorerType.RELIC_HUNTER, false)
+        )
+        var state = GameEngine.createNewMatch(seats, ExpeditionSites.EMERALD_CANOPY.id, false, seed = 61L).copy(
+            players = listOf(
+                PlayerState(0, "Leader", ExplorerType.SAFARI_SCOUT, tileIndex = 83, gold = 100, tacticalCharges = 0, inventory = listOf(ItemType.ROPE)),
+                PlayerState(1, "Trailer", ExplorerType.RELIC_HUNTER, tileIndex = 60, gold = 100, tacticalCharges = 0)
+            )
+        )
+        val (awakened, msg) = GameEngine.checkTempleAwakens(state, 0, 83)
+        assertNotNull(msg)
+        assertTrue(awakened.templeAwakened)
+        assertEquals(0, awakened.players[0].tacticalCharges)
+        assertEquals(1, awakened.players[1].tacticalCharges)
+
+        // Second crossing never re-triggers
+        val (_, secondMsg) = GameEngine.checkTempleAwakens(awakened, 0, 88)
+        assertNull(secondMsg)
+
+        // Verify Temple Surge +2 on 10+ roll when awakened
+        val highRoller = PlayerState(0, "Sprinter", ExplorerType.MAPMAKER)
+        var sawSurge = false
+        repeat(80) {
+            val roll = GameEngine.calculateRoll(highRoller, Random(it + 1), templeAwakened = true)
+            if (roll.die1 + roll.die2 >= 10) {
+                sawSurge = true
+                assertEquals(roll.die1 + roll.die2 + 2, roll.totalMove)
+            }
+        }
+        assertTrue("Expected at least one 10+ roll with Temple Surge", sawSurge)
+
+        // Verify R01 Quicksand with Rope inside awakened Temple zone auto-counters + awards +80G Relic Mastery!
+        val r01Tile = awakened.boardTiles.first { it.assignedEventId == "R01" }.index
+        val beforeMastery = awakened.copy(
+            boardTiles = awakened.boardTiles.map { t ->
+                if (t.index == 85) t.copy(type = TileType.RED, assignedEventId = "R01") else t
+            },
+            players = awakened.players.mapIndexed { idx, p ->
+                if (idx == 0) p.copy(tileIndex = 85, gold = 100, inventory = listOf(ItemType.ROPE)) else p
+            }
+        )
+        val masteryResult = GameEngine.resolveTileLanding(beforeMastery, random = Random(1))
+        assertTrue("Expected combo counter on R01 with Rope (r01Tile=$r01Tile)", masteryResult.pendingCard?.combos?.any { it.negatePenalty } == true)
+        assertEquals(TurnPhase.RESOLVING_CARD, masteryResult.turnPhase)
+        assertTrue("Expected +80G Relic Mastery bonus", masteryResult.players[0].gold >= 180)
+        assertTrue(masteryResult.pendingCard?.resolvedSummary?.contains("Relic Mastery +80G") == true)
+    }
 }
+

@@ -18,6 +18,7 @@ import com.example.domain.model.GameState
 import com.example.domain.model.HopTrailStyle
 import com.example.domain.model.LobbySeatConfig
 import com.example.domain.model.MatchLength
+import com.example.domain.model.PendingCardKind
 import com.example.domain.model.PlayMode
 import com.example.domain.model.StatusType
 import com.example.domain.model.TacticalActionType
@@ -723,7 +724,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val playerIdx = current.gameState.activePlayerIndex
         turnAnimJob?.cancel()
         turnAnimJob = viewModelScope.launch {
-            val outcome = GameEngine.calculateRoll(actor)
+            val outcome = GameEngine.calculateRoll(actor, templeAwakened = current.gameState.templeAwakened)
             _uiState.update {
                 it.copy(
                     isDiceRolling = true,
@@ -735,6 +736,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         die2 = outcome.die2,
                         lastRollTotal = 0,
                         lastRollNote = "",
+                        pendingDoublesChoice = null,
                         turnPhase = TurnPhase.ROLLING,
                         statusBanner = "${actor.name} is rolling the dice..."
                     )
@@ -773,7 +775,56 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             // Hold so everyone sees the exact dice math callout pill before the pawn begins hopping
             delay(scaled(650L))
             _uiState.update { it.copy(showDiceCalloutPill = false) }
+
+            val canChooseDoubles = outcome.wasDoubles &&
+                outcome.totalMove > 0 &&
+                !actor.hasStatus(StatusType.PHANTOM_DICE) &&
+                !actor.hasStatus(StatusType.CONFUSED)
+            if (canChooseDoubles) {
+                val gsNow = _uiState.value.gameState
+                val doubles = GameEngine.buildDoublesChoice(gsNow, playerIdx, outcome)
+                if (doubles.fullTile != doubles.halfTile) {
+                    audio.playSfx("combo_trigger")
+                    _uiState.update { st ->
+                        st.copy(
+                            gameState = st.gameState.copy(
+                                turnPhase = TurnPhase.DOUBLES_CHOICE,
+                                pendingDoublesChoice = doubles,
+                                statusBanner = "DOUBLES! ${actor.name}: Full Surge (+${doubles.fullMove}) or Controlled Step (+${doubles.halfMove})?"
+                            )
+                        )
+                    }
+                    scheduleBotIfNeeded()
+                    return@launch
+                }
+            }
             animatePawnMovement(playerIdx, outcome.totalMove)
+        }
+    }
+
+    fun selectDoublesChoice(useFull: Boolean, fromBot: Boolean = false) {
+        val ui = _uiState.value
+        val gs = ui.gameState
+        val doubles = gs.pendingDoublesChoice ?: return
+        if (gs.turnPhase != TurnPhase.DOUBLES_CHOICE) return
+        val actor = gs.activePlayer ?: return
+        if (actor.isBot && !fromBot) return
+
+        val chosenMove = if (useFull) doubles.fullMove else doubles.halfMove
+        val label = if (useFull) "Full Surge (+$chosenMove)" else "Controlled Step (+$chosenMove)"
+        audio.playSfx("ui_tap")
+        _uiState.update { st ->
+            st.copy(
+                gameState = st.gameState.copy(
+                    turnPhase = TurnPhase.MOVING,
+                    pendingDoublesChoice = null,
+                    statusBanner = "${actor.name} chose $label!"
+                )
+            )
+        }
+        turnAnimJob?.cancel()
+        turnAnimJob = viewModelScope.launch {
+            animatePawnMovement(gs.activePlayerIndex, chosenMove)
         }
     }
 
@@ -851,6 +902,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             // Brief rhythmic beat between hops so each stone step reads clearly
             delay(scaled(55L))
 
+            // Check Temple Awakens final-stretch twist (last 18% of trail, once per match)
+            val (templeChecked, templeMsg) = GameEngine.checkTempleAwakens(_uiState.value.gameState, playerIdx, tilePos)
+            if (templeMsg != null) {
+                audio.playSfx("combo_trigger")
+                audio.haptic(strong = true)
+                showToast(templeMsg)
+                _uiState.update { it.copy(gameState = templeChecked) }
+                scheduleVfxClear()
+            }
+
             // Check Zone Milestone Gate first-explorer bonus (#25, #50, #75)
             val (gateChecked, gateMsg) = GameEngine.checkMilestoneGateCrossing(_uiState.value.gameState, playerIdx, tilePos)
             if (gateMsg != null) {
@@ -859,6 +920,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 showToast(gateMsg)
                 _uiState.update { it.copy(gameState = gateChecked) }
                 scheduleVfxClear()
+            }
+
+            // Queue per-player Campfire Bazaar when crossing a gate for the first time
+            val bazaarQueued = GameEngine.recordBazaarGateCrossing(_uiState.value.gameState, playerIdx, tilePos)
+            if (bazaarQueued !== _uiState.value.gameState) {
+                _uiState.update { it.copy(gameState = bazaarQueued) }
             }
 
             // Check mid-hop traps or obstructions
@@ -901,8 +968,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         delay(scaled(if (trapTriggered) 420L else 560L))
 
         val preCardState = _uiState.value.gameState
+        val activeAfterHop = preCardState.players.getOrNull(playerIdx)
+        val bazaarGate = preCardState.pendingBazaarGate
+        if (bazaarGate != null && activeAfterHop != null && activeAfterHop.hearts > 0 && activeAfterHop.tileIndex < preCardState.goalTile) {
+            val bazaarState = GameEngine.buildCampfireBazaarState(preCardState, bazaarGate)
+            audio.playSfx("gold_collect")
+            _uiState.update { it.copy(gameState = bazaarState) }
+            scheduleBotIfNeeded()
+            return
+        }
+
+        resolveAndPresentTileLanding(preCardState)
+    }
+
+    private fun resolveAndPresentTileLanding(preCardState: GameState) {
         val preTiles = preCardState.players.associate { it.id to it.tileIndex }
-        val resolved = GameEngine.resolveTileLanding(preCardState)
+        val resolved = GameEngine.resolveTileLanding(preCardState.copy(deferredTileLanding = false))
         // Defer visual pawn movement caused by non-choice card effects until after modal closes
         val changedAfterCard = resolved.players.filter { p -> preTiles[p.id] != p.tileIndex }
         cardMoveOriginByPlayer = if (changedAfterCard.isNotEmpty() && resolved.turnPhase == TurnPhase.RESOLVING_CARD) {
@@ -1071,19 +1152,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         cardMoveOriginByPlayer = emptyMap()
 
         if (movedEntries.isEmpty()) {
-            val next = GameEngine.finishTurn(current)
-            _uiState.update { it.copy(gameState = next, pawnTileOverrides = emptyMap()) }
-            if (next.turnPhase == TurnPhase.VICTORY) {
-                recordMatchVictory(next)
-            } else {
-                if (next.activePlayerIndex != current.activePlayerIndex) audio.playSfx("turn_change")
-                audio.setScene(next.siteId, next.isLateGameIntensity)
-                scheduleBotIfNeeded()
-            }
+            advanceAfterCard(current, previousActiveIndex = current.activePlayerIndex)
             return
         }
 
-        // Dismiss modal first, animate every card-caused pawn movement visibly on the board, then advance turn!
+        // Dismiss modal first, animate every card-caused pawn movement visibly on the board, then advance!
         val nextPreview = current.copy(pendingCard = null)
         turnAnimJob?.cancel()
         turnAnimJob = viewModelScope.launch {
@@ -1093,7 +1166,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 animateDisplacement(pid, fromTile, toTile, isTeleport = multiMove || abs(toTile - fromTile) > 6)
             }
             delay(scaled(380L))
-            val next = GameEngine.finishTurn(_uiState.value.gameState)
+            val settledState = _uiState.value.gameState
             _uiState.update {
                 it.copy(
                     isAnimatingMove = false,
@@ -1102,17 +1175,61 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     pawnHopAnim = null,
                     pawnTileOverrides = emptyMap(),
                     trailTiles = emptyList(),
-                    targetBeaconTile = null,
-                    gameState = next
+                    targetBeaconTile = null
                 )
             }
-            if (next.turnPhase == TurnPhase.VICTORY) {
-                recordMatchVictory(next)
-            } else {
-                if (next.activePlayerIndex != current.activePlayerIndex) audio.playSfx("turn_change")
-                audio.setScene(next.siteId, next.isLateGameIntensity)
-                scheduleBotIfNeeded()
+            // Carry over card metadata (kind & deferredTileLanding) into post-animation routing
+            val carrierState = settledState.copy(
+                pendingCard = current.pendingCard,
+                deferredTileLanding = current.deferredTileLanding
+            )
+            advanceAfterCard(carrierState, previousActiveIndex = current.activePlayerIndex)
+        }
+    }
+
+    private fun advanceAfterCard(stateAfterCard: GameState, previousActiveIndex: Int) {
+        val active = stateAfterCard.activePlayer
+        val kind = stateAfterCard.pendingCard?.kind
+        val isElimNotice = stateAfterCard.turnPhase == TurnPhase.ELIMINATED_NOTICE
+
+        // 1. After Campfire Bazaar, resolve the actual landed tile (also checking Temple Awakens if Press On +2 crossed it!)
+        if (!isElimNotice && stateAfterCard.deferredTileLanding && active != null && active.hearts > 0) {
+            val (templeChecked, templeMsg) = GameEngine.checkTempleAwakens(
+                stateAfterCard.copy(pendingCard = null, deferredTileLanding = false),
+                stateAfterCard.activePlayerIndex,
+                active.tileIndex
+            )
+            if (templeMsg != null) {
+                audio.playSfx("combo_trigger")
+                audio.haptic(strong = true)
+                showToast(templeMsg)
             }
+            resolveAndPresentTileLanding(templeChecked)
+            return
+        }
+
+        // 2. After a regular Tile Event card, trigger Jungle Clash if an alive rival shares the same tile!
+        if (!isElimNotice && kind == PendingCardKind.TILE_EVENT && active != null && active.hearts > 0 && !active.isEliminated) {
+            val clashTarget = GameEngine.findClashTarget(stateAfterCard, stateAfterCard.activePlayerIndex, active.tileIndex)
+            if (clashTarget != null) {
+                val clashState = GameEngine.buildJungleClashState(stateAfterCard, clashTarget)
+                audio.playSfx("backstab_slash")
+                audio.haptic(strong = true)
+                _uiState.update { it.copy(gameState = clashState, pawnTileOverrides = emptyMap()) }
+                scheduleBotIfNeeded()
+                return
+            }
+        }
+
+        // 3. Otherwise finish turn cleanly
+        val next = GameEngine.finishTurn(stateAfterCard)
+        _uiState.update { it.copy(gameState = next, pawnTileOverrides = emptyMap()) }
+        if (next.turnPhase == TurnPhase.VICTORY) {
+            recordMatchVictory(next)
+        } else {
+            if (next.activePlayerIndex != previousActiveIndex) audio.playSfx("turn_change")
+            audio.setScene(next.siteId, next.isLateGameIntensity)
+            scheduleBotIfNeeded()
         }
     }
 
@@ -1212,12 +1329,27 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     rollDice()
                 }
+                TurnPhase.DOUBLES_CHOICE -> {
+                    delay(scaled(1150L))
+                    val cur = _uiState.value.gameState
+                    val doubles = cur.pendingDoublesChoice ?: return@launch
+                    val pickFull = GameEngine.chooseBotDoublesMove(cur, cur.activePlayer ?: actor, doubles)
+                    _uiState.update { st ->
+                        st.copy(
+                            gameState = st.gameState.copy(
+                                pendingDoublesChoice = st.gameState.pendingDoublesChoice?.copy(botPickFull = pickFull)
+                            )
+                        )
+                    }
+                    delay(scaled(750L))
+                    selectDoublesChoice(useFull = pickFull, fromBot = true)
+                }
                 TurnPhase.CHOICE_PENDING -> {
                     // Give players time to read the dilemma card & options after 480ms flip
                     delay(scaled(2200L))
                     val cur = _uiState.value.gameState
                     val event = cur.pendingCard?.event ?: return@launch
-                    val pick = GameEngine.chooseAiChoice(event, cur.activePlayer ?: actor)
+                    val pick = GameEngine.chooseAiChoice(event, cur.activePlayer ?: actor, cur)
                     // Highlight the bot's chosen option briefly before resolving
                     _uiState.update { st ->
                         st.copy(
