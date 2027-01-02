@@ -170,15 +170,18 @@ fun EventCardModal(
     }
 
     val flipRotation = remember(pending.event.id) { Animatable(-68f) }
+    var flipComplete by remember(pending.event.id) { mutableStateOf(false) }
     LaunchedEffect(pending.event.id) {
+        flipComplete = false
         flipRotation.animateTo(
             targetValue = 0f,
             animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
         )
+        flipComplete = true
     }
 
     val isHighRarity = pending.event.rarity == CardRarity.EPIC || pending.event.rarity == CardRarity.CURSED
-    val shouldShimmer = isHighRarity && flipRotation.value > -5f
+    val shouldShimmer = isHighRarity && flipComplete
     val shimmerPos: Float? = if (shouldShimmer) {
         val shimmerTransition = rememberInfiniteTransition(label = "card_foil_${pending.event.id}")
         shimmerTransition.animateFloat(

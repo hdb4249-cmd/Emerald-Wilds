@@ -110,6 +110,7 @@ import com.example.ui.components.VerticalTrailBoard
 import com.example.ui.components.VfxBurstOverlay
 import com.example.ui.components.WeatherAtmosphereOverlay
 import com.example.ui.components.WoodenDiceTray
+import com.example.ui.components.siteBoardArtRes
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CarvedBronze
 import com.example.ui.theme.EmeraldDeep
@@ -203,6 +204,22 @@ fun MainBoardScreen(
                 ImageRequest.Builder(context)
                     .data(resId)
                     .size(384, 384)
+                    .build()
+            )
+        }
+    }
+    LaunchedEffect(site.id) {
+        val loader = Coil.imageLoader(context)
+        listOf(
+            R.drawable.map_canopy_zone_1,
+            R.drawable.map_canopy_zone_2,
+            R.drawable.map_canopy_zone_3,
+            siteBoardArtRes(site.id)
+        ).forEach { resId ->
+            loader.enqueue(
+                ImageRequest.Builder(context)
+                    .data(resId)
+                    .crossfade(false)
                     .build()
             )
         }

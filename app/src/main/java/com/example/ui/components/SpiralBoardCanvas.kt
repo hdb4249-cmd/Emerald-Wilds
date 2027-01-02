@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.domain.model.ExpeditionSite
 import com.example.domain.model.ExplorerType
@@ -284,20 +287,33 @@ fun VerticalTrailBoard(
         }
         val trailSet = remember(trailTiles) { trailTiles.toSet() }
 
-        // 1. SINGLE UNBROKEN BACKDROP (zero seams, zero offscreen buffers, smooth parallax + zone wash)
-        val climbFraction = (1f - (clampedCamY / boardWorldHeight)).coerceIn(0f, 1f)
+        // 1. SEAMLESS 4-ACT CROSSFADING BACKDROP (trail first, temple finale only in last ~18%!)
+        val minCamY = 0.48f
+        val maxCamY = (boardWorldHeight - 0.40f).coerceAtLeast(minCamY + 0.1f)
+        val climbFraction = (1f - ((clampedCamY - minCamY) / (maxCamY - minCamY))).coerceIn(0f, 1f)
         val parallaxY = (climbFraction - 0.5f) * viewportH * 0.08f
-        val zoneWash by animateColorAsState(
-            targetValue = when {
-                climbFraction > 0.75f -> site.templeGlow.copy(alpha = 0.14f) // Inner Temple glow
-                climbFraction > 0.50f -> Color(0xFFFFB74D).copy(alpha = 0.10f) // Torchlit Ruins
-                climbFraction > 0.25f -> Color(0xFF26C6DA).copy(alpha = 0.08f) // River Gorge mist
+
+        val isTempleApproach = climbFraction >= 0.82f
+        val backdropRes = when {
+            isTempleApproach -> siteBoardArtRes(site.id)          // Last ~10–20 tiles: Temple Finale!
+            climbFraction >= 0.62f -> R.drawable.map_canopy_zone_3 // Mossy Ruins Trail
+            climbFraction >= 0.34f -> R.drawable.map_canopy_zone_2 // River Gorge & Waterfalls
+            else -> R.drawable.map_canopy_zone_1                   // Outer Jungle Path
+        }
+
+        // Tint shared trail zones to match non-Canopy sites, then clear on the site's own Temple art
+        val siteTrailTint by animateColorAsState(
+            targetValue = if (isTempleApproach) Color.Transparent else when (site.id) {
+                "sunken_ruins" -> Color(0xFF147C88).copy(alpha = 0.28f)
+                "volcanic_cavern" -> Color(0xFF9C2E0E).copy(alpha = 0.34f)
+                "mystic_swamp" -> Color(0xFF4F2B82).copy(alpha = 0.30f)
                 else -> Color.Transparent
             },
             animationSpec = tween(700),
-            label = "zone_wash"
+            label = "site_trail_tint"
         )
 
+        val backdropContext = LocalContext.current
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -307,22 +323,42 @@ fun VerticalTrailBoard(
                     translationY = parallaxY
                 }
         ) {
-            Image(
-                painter = painterResource(siteBoardArtRes(site.id)),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            // Smooth zone lighting wash + subtle dark vignette so stone tiles & pawns pop cleanly
+            Crossfade(
+                targetState = backdropRes,
+                animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+                label = "zone_backdrop_crossfade"
+            ) { resId ->
+                if (isPreview) {
+                    Image(
+                        painter = painterResource(resId),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    val req = remember(resId) {
+                        ImageRequest.Builder(backdropContext)
+                            .data(resId)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = req,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(zoneWash)
+                    .background(siteTrailTint)
                     .background(
                         Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.36f),
-                            0.5f to Color.Black.copy(alpha = 0.18f),
-                            1f to Color.Black.copy(alpha = 0.42f)
+                            0f to Color.Black.copy(alpha = 0.34f),
+                            0.5f to Color.Black.copy(alpha = 0.16f),
+                            1f to Color.Black.copy(alpha = 0.40f)
                         )
                     )
             )
