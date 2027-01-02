@@ -28,29 +28,37 @@ import kotlin.math.sin
 @Composable
 fun WeatherAtmosphereOverlay(
     weather: GlobalWeather,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isPaused: Boolean = false
 ) {
     if (weather == GlobalWeather.CLEAR) return
 
-    val infinite = rememberInfiniteTransition(label = "weather_atmosphere")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (weather == GlobalWeather.MONSOON) 950 else 2800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "weather_phase"
-    )
-    val pulse by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "weather_pulse"
-    )
+    val phase: Float
+    val pulse: Float
+    if (!isPaused) {
+        val infinite = rememberInfiniteTransition(label = "weather_atmosphere")
+        phase = infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (weather == GlobalWeather.MONSOON) 950 else 2800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "weather_phase"
+        ).value
+        pulse = infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "weather_pulse"
+        ).value
+    } else {
+        phase = 0f
+        pulse = 0.5f
+    }
 
     Canvas(modifier = modifier) {
         val w = size.width

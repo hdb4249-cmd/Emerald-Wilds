@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
@@ -89,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.MatchRecordEntity
 import com.example.data.repository.UserProgress
@@ -167,24 +169,28 @@ fun EventCardModal(
         else -> "CAMP EVENT"
     }
 
-    val flipRotation = remember(pending.event.id) { Animatable(-88f) }
+    val flipRotation = remember(pending.event.id) { Animatable(-68f) }
     LaunchedEffect(pending.event.id) {
         flipRotation.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
         )
     }
 
-    val shimmerTransition = rememberInfiniteTransition(label = "card_foil_${pending.event.id}")
-    val shimmerPos by shimmerTransition.animateFloat(
-        initialValue = -0.6f,
-        targetValue = 1.6f,
-        animationSpec = infiniteRepeatable(
-            tween(durationMillis = 2200, easing = LinearEasing),
-            RepeatMode.Restart
-        ),
-        label = "foil_pos"
-    )
+    val isHighRarity = pending.event.rarity == CardRarity.EPIC || pending.event.rarity == CardRarity.CURSED
+    val shouldShimmer = isHighRarity && flipRotation.value > -5f
+    val shimmerPos: Float? = if (shouldShimmer) {
+        val shimmerTransition = rememberInfiniteTransition(label = "card_foil_${pending.event.id}")
+        shimmerTransition.animateFloat(
+            initialValue = -0.6f,
+            targetValue = 1.6f,
+            animationSpec = infiniteRepeatable(
+                tween(durationMillis = 2200, easing = LinearEasing),
+                RepeatMode.Restart
+            ),
+            label = "foil_pos"
+        ).value
+    } else null
     val density = LocalDensity.current.density
 
     Dialog(
@@ -199,7 +205,7 @@ fun EventCardModal(
                     rotationZ = if (rotate180) 180f else 0f
                     rotationY = flipRotation.value
                     cameraDistance = 14f * density
-                    alpha = if (flipRotation.value < -84f) 0.1f else 1f
+                    alpha = if (flipRotation.value < -64f) 0.15f else 1f
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -313,29 +319,39 @@ fun EventCardModal(
                                 .background(MahoganyDark)
                                 .border(1.5.dp, frameInnerColor.copy(alpha = 0.85f), RoundedCornerShape(15.dp))
                         ) {
+                            val context = LocalContext.current
+                            val cardArtRequest = remember(artRes) {
+                                ImageRequest.Builder(context)
+                                    .data(artRes)
+                                    .size(384, 384)
+                                    .crossfade(false)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = artRes,
+                                model = cardArtRequest,
                                 contentDescription = pending.event.title,
                                 placeholder = previewPainter,
                                 error = previewPainter,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val startX = size.width * shimmerPos
-                                val bandW = size.width * 0.30f
-                                drawRect(
-                                    brush = Brush.linearGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            frameInnerColor.copy(alpha = shimmerAlpha),
-                                            Color.White.copy(alpha = shimmerAlpha * 0.72f),
-                                            Color.Transparent
-                                        ),
-                                        start = Offset(startX - bandW, 0f),
-                                        end = Offset(startX + bandW, size.height)
+                            if (shimmerPos != null) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val startX = size.width * shimmerPos
+                                    val bandW = size.width * 0.30f
+                                    drawRect(
+                                        brush = Brush.linearGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                frameInnerColor.copy(alpha = shimmerAlpha),
+                                                Color.White.copy(alpha = shimmerAlpha * 0.72f),
+                                                Color.Transparent
+                                            ),
+                                            start = Offset(startX - bandW, 0f),
+                                            end = Offset(startX + bandW, size.height)
+                                        )
                                     )
-                                )
+                                }
                             }
                             // Corner embossed category emblem stamp
                             Box(

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -46,14 +47,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -120,6 +118,7 @@ fun VerticalTrailBoard(
     trailTiles: List<Int> = emptyList(),
     targetBeaconTile: Int? = null,
     hopTrailStyle: HopTrailStyle = HopTrailStyle.CLASSIC,
+    isPaused: Boolean = false,
     onTileClick: ((Int) -> Unit)? = null
 ) {
     val tiles = gameState.boardTiles
@@ -148,19 +147,26 @@ fun VerticalTrailBoard(
     }
     val hopT = if (pawnHopAnim != null) hopProgressAnim.value else 0f
 
-    val infinite = rememberInfiniteTransition(label = "trail_fx")
-    val pulse by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "pulse"
-    )
-    val weatherPhase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart),
-        label = "weather_phase"
-    )
+    val pulse: Float
+    val weatherPhase: Float
+    if (!isPaused) {
+        val infinite = rememberInfiniteTransition(label = "trail_fx")
+        pulse = infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "pulse"
+        ).value
+        weatherPhase = infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart),
+            label = "weather_phase"
+        ).value
+    } else {
+        pulse = 0.5f
+        weatherPhase = 0f
+    }
 
     // Smooth camera focus Y follows the interpolated hop Y instead of snapping tile-to-tile!
     val liveActiveNormY = if (pawnHopAnim != null && pawnHopAnim.playerId == activePlayer?.id) {
@@ -205,15 +211,7 @@ fun VerticalTrailBoard(
     val density = LocalDensity.current
     val isPreview = LocalInspectionMode.current
 
-    // Site-distinct atmospheric tint & road palette
-    val siteTint = remember(site.id) {
-        when (site.id) {
-            "sunken_ruins" -> Color(0xFF147C88).copy(alpha = 0.28f)
-            "volcanic_cavern" -> Color(0xFF9C2E0E).copy(alpha = 0.34f)
-            "mystic_swamp" -> Color(0xFF4F2B82).copy(alpha = 0.30f)
-            else -> Color.Transparent
-        }
-    }
+    // Site-distinct road & glow palette
     val roadBaseColor = remember(site.id) {
         when (site.id) {
             "sunken_ruins" -> Color(0xFF3E6366).copy(alpha = 0.86f)
@@ -286,12 +284,49 @@ fun VerticalTrailBoard(
         }
         val trailSet = remember(trailTiles) { trailTiles.toSet() }
 
-        // 6 slices for 50-tile Sprint, 12 slices for 100-tile Full Expedition
-        val sliceCount = if (gameState.goalTile <= BoardGenerator.SPRINT_TILES) 6 else 12
-        val sliceH = worldH / sliceCount
-        val overlapPx = (sliceH * 0.16f).coerceAtLeast(with(density) { 80.dp.toPx() })
-        val topBleedPx = with(density) { 40.dp.toPx() }
-        val botBleedPx = with(density) { 40.dp.toPx() }
+        // 1. SINGLE UNBROKEN BACKDROP (zero seams, zero offscreen buffers, smooth parallax + zone wash)
+        val climbFraction = (1f - (clampedCamY / boardWorldHeight)).coerceIn(0f, 1f)
+        val parallaxY = (climbFraction - 0.5f) * viewportH * 0.08f
+        val zoneWash by animateColorAsState(
+            targetValue = when {
+                climbFraction > 0.75f -> site.templeGlow.copy(alpha = 0.14f) // Inner Temple glow
+                climbFraction > 0.50f -> Color(0xFFFFB74D).copy(alpha = 0.10f) // Torchlit Ruins
+                climbFraction > 0.25f -> Color(0xFF26C6DA).copy(alpha = 0.08f) // River Gorge mist
+                else -> Color.Transparent
+            },
+            animationSpec = tween(700),
+            label = "zone_wash"
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = 1.12f
+                    scaleY = 1.12f
+                    translationY = parallaxY
+                }
+        ) {
+            Image(
+                painter = painterResource(siteBoardArtRes(site.id)),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Smooth zone lighting wash + subtle dark vignette so stone tiles & pawns pop cleanly
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(zoneWash)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.36f),
+                            0.5f to Color.Black.copy(alpha = 0.18f),
+                            1f to Color.Black.copy(alpha = 0.42f)
+                        )
+                    )
+            )
+        }
 
         // World Container (translated + scaled uniformly)
         Box(
@@ -305,71 +340,6 @@ fun VerticalTrailBoard(
                     translationY = worldTranslateY
                 }
         ) {
-            // 1. 12 Unique Upright Painted Terrain Panels (Zero duplicates, zero inversion, feathered crossfade seams!)
-            for (sliceRow in 0 until sliceCount) {
-                val baseTop = sliceRow * sliceH
-                val panelTop = if (sliceRow == 0) baseTop - topBleedPx else baseTop - overlapPx * 0.55f
-                val panelBot = if (sliceRow == sliceCount - 1) baseTop + sliceH + botBleedPx else baseTop + sliceH + overlapPx * 0.55f
-                if (panelBot < visibleMinY - sliceH * 0.2f || panelTop > visibleMaxY + sliceH * 0.2f) continue
-
-                val panelH = (panelBot - panelTop).coerceAtLeast(1f)
-                val panelHDp = with(density) { panelH.toDp() }
-                val res = canopyTrailSegmentRes(sliceRow)
-                val topFeatherFrac = if (sliceRow == 0) 0f else (overlapPx / panelH).coerceIn(0f, 0.24f)
-
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(0, panelTop.roundToInt()) }
-                        .fillMaxWidth()
-                        .height(panelHDp)
-                        .graphicsLayer {
-                            // Offscreen compositing enables clean DstIn alpha-gradient feathering over the panel above
-                            if (sliceRow > 0) compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            if (topFeatherFrac > 0f) {
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0f to Color.Transparent,
-                                        topFeatherFrac to Color.Black,
-                                        1f to Color.Black
-                                    ),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            }
-                        }
-                ) {
-                    Image(
-                        painter = painterResource(res),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    if (siteTint.alpha > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(siteTint)
-                        )
-                    }
-                }
-            }
-
-            // 1b. Lightweight Procedural Biome Landmarks & Atmosphere (Volcano fissures/embers, Ruins ripples/arches, Swamp spore fog)
-            if (site.id != "emerald_canopy") {
-                BiomeWorldOverlay(
-                    siteId = site.id,
-                    pulse = pulse,
-                    phase = weatherPhase,
-                    visibleMinY = visibleMinY,
-                    visibleMaxY = visibleMaxY,
-                    worldW = worldW,
-                    sliceH = sliceH,
-                    sliceCount = sliceCount,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
 
             // 2. Subtle Winding Dirt Path & Glowing Golden Stepping Pebbles connecting Tiles #0..#100
             Canvas(modifier = Modifier.fillMaxSize()) {

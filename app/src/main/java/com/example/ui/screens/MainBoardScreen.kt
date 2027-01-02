@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -82,6 +83,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.Coil
+import coil.request.ImageRequest
 import com.example.R
 import com.example.ads.AdaptiveBannerSlot
 import com.example.domain.model.DiceSkin
@@ -181,6 +184,43 @@ fun MainBoardScreen(
         gs.players.filter { !it.isEliminated }.maxOfOrNull { it.tileIndex } ?: -1
     }
 
+    // Pre-warm all 24 event card illustrations once on match launch so first reveals never stutter
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        val loader = Coil.imageLoader(context)
+        listOf(
+            R.drawable.card_r_viper, R.drawable.card_r_quicksand, R.drawable.card_r_rhino,
+            R.drawable.card_r_bridge, R.drawable.card_r_boulder, R.drawable.card_r_jaguar,
+            R.drawable.card_r_eclipse, R.drawable.card_g_spring, R.drawable.card_g_zipline,
+            R.drawable.card_g_idol, R.drawable.card_g_machete, R.drawable.card_g_elephant,
+            R.drawable.card_g_compass, R.drawable.card_g_shield, R.drawable.card_b_vortex,
+            R.drawable.card_b_chest, R.drawable.card_b_duel, R.drawable.card_b_shaman,
+            R.drawable.card_b_drums, R.drawable.card_b_potion, R.drawable.card_b_tablets,
+            R.drawable.img_event_hazard_1798479261260, R.drawable.img_event_boon_1798479259306,
+            R.drawable.img_event_totem_1798479260257
+        ).forEach { resId ->
+            loader.enqueue(
+                ImageRequest.Builder(context)
+                    .data(resId)
+                    .size(384, 384)
+                    .build()
+            )
+        }
+    }
+
+    // Pause background board infinite animations while any modal/dialog is open
+    val isBoardPaused = gs.pendingCard != null ||
+        (gs.turnPhase == TurnPhase.ELIMINATED_NOTICE && gs.eliminationMessage != null) ||
+        uiState.showTacticsSheet ||
+        uiState.showPauseMenu ||
+        uiState.inspectedPlayerId != null ||
+        uiState.showSettingsDialog ||
+        uiState.showHowToPlayDialog ||
+        uiState.showMatchLogDialog ||
+        uiState.showMatchHistoryDialog ||
+        uiState.showVaultDialog ||
+        uiState.showDailyChestDialog
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -262,6 +302,7 @@ fun MainBoardScreen(
                     trailTiles = uiState.trailTiles,
                     targetBeaconTile = uiState.targetBeaconTile,
                     hopTrailStyle = equippedHopTrail,
+                    isPaused = isBoardPaused,
                     onTileClick = onPeekTile,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -552,6 +593,7 @@ fun MainBoardScreen(
                 // Full-Screen Weather Atmosphere Overlay (Monsoon rain, Eclipse vignette, Sunlit rays)
                 WeatherAtmosphereOverlay(
                     weather = gs.weather,
+                    isPaused = isBoardPaused,
                     modifier = Modifier.fillMaxSize()
                 )
 
