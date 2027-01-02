@@ -13,8 +13,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -217,7 +219,10 @@ fun EmeraldWildsApp(
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = uiState.screen,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            transitionSpec = {
+                (fadeIn(tween(220)) + scaleIn(initialScale = 0.97f, animationSpec = tween(220))) togetherWith
+                    fadeOut(tween(150))
+            },
             label = "screen_transition"
         ) { screen ->
             when (screen) {
@@ -239,16 +244,15 @@ fun EmeraldWildsApp(
                     progress = progress,
                     onBack = { viewModel.navigateTo(AppScreen.TITLE) },
                     onSettings = { viewModel.setSettingsVisible(true) },
-                    onAddSeat = viewModel::addSeat,
+                    onAddConfiguredSeat = viewModel::addConfiguredSeat,
+                    onUpdateSeatConfig = viewModel::updateSeatConfig,
                     onRemoveSeat = viewModel::removeSeat,
-                    onSetSeatMode = viewModel::setSeatMode,
-                    onRenameSeat = viewModel::renameSeat,
-                    onAssignExplorerToSeat = viewModel::assignExplorerToSeat,
                     onSelectOrUnlockSite = viewModel::selectOrUnlockSite,
                     onWatchAdSiteTrial = onWatchAdSiteTrial,
                     onToggleExactRoll = viewModel::toggleExactRoll,
                     onSelectPlayMode = viewModel::setPlayMode,
                     onSelectMatchLength = viewModel::setMatchLength,
+                    onSelectGameSpeed = viewModel::setGameSpeed,
                     onStartExpedition = viewModel::startNewExpedition
                 )
 

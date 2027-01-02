@@ -3,14 +3,20 @@ package com.example.ui.components
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -258,13 +264,33 @@ fun JewelActionButton(
         )
     } else null
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (enabled && isPressed) 0.96f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.65f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "jewel_press_scale"
+    )
+
     Box(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .shadow(if (enabled) 10.dp else 2.dp, shape)
             .clip(shape)
             .background(bgBrush)
             .border(2.5.dp, borderColor, shape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -313,22 +339,29 @@ fun ExplorerAvatarBadge(
     badgeLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
-    val infinite = rememberInfiniteTransition(label = "avatar_${explorer.id}")
-    val breathe by infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = if (isActive) 1.07f else 1.02f,
-        animationSpec = infiniteRepeatable(
-            tween(if (isActive) 1150 else 2200, easing = FastOutSlowInEasing),
-            RepeatMode.Reverse
-        ),
-        label = "breathe"
-    )
-    val glowAlpha by infinite.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(1300), RepeatMode.Reverse),
-        label = "glow_alpha"
-    )
+    val breathe: Float
+    val glowAlpha: Float
+    if (isActive) {
+        val infinite = rememberInfiniteTransition(label = "avatar_${explorer.id}")
+        breathe = infinite.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.07f,
+            animationSpec = infiniteRepeatable(
+                tween(1150, easing = FastOutSlowInEasing),
+                RepeatMode.Reverse
+            ),
+            label = "breathe"
+        ).value
+        glowAlpha = infinite.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(tween(1300), RepeatMode.Reverse),
+            label = "glow_alpha"
+        ).value
+    } else {
+        breathe = 1f
+        glowAlpha = 0f
+    }
 
     val portraitRes = explorerPortraitRes(explorer)
     val previewPainter = if (LocalInspectionMode.current) painterResource(portraitRes) else null

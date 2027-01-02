@@ -286,6 +286,82 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addConfiguredSeat(
+        name: String,
+        explorer: ExplorerType,
+        isBot: Boolean,
+        botDifficulty: BotDifficulty
+    ) {
+        audio.playSfx("ui_tap")
+        _uiState.update { state ->
+            if (state.seats.size >= 6) {
+                showToast("Maximum 6 explorers per expedition!")
+                return@update state
+            }
+            val cleanedName = name.trim().take(12).ifEmpty {
+                nextAvailableName(state.seats, isBot)
+            }
+            val holder = state.seats.firstOrNull { it.explorer == explorer }
+            val unusedExplorer = ExplorerType.entries.firstOrNull { e -> state.seats.none { it.explorer == e } }
+                ?: ExplorerType.entries.first()
+            val adjustedSeats = if (holder != null) {
+                showToast("Swapped ${explorer.displayName} with ${holder.name}!")
+                state.seats.map { s ->
+                    if (s.slotIndex == holder.slotIndex) s.copy(explorer = unusedExplorer) else s
+                }
+            } else {
+                state.seats
+            }
+            val newSeat = LobbySeatConfig(
+                slotIndex = adjustedSeats.size,
+                name = cleanedName,
+                explorer = explorer,
+                isBot = isBot,
+                botDifficulty = botDifficulty
+            )
+            state.copy(seats = adjustedSeats + newSeat)
+        }
+    }
+
+    fun updateSeatConfig(
+        slotIndex: Int,
+        name: String,
+        explorer: ExplorerType,
+        isBot: Boolean,
+        botDifficulty: BotDifficulty
+    ) {
+        audio.playSfx("ui_tap")
+        _uiState.update { state ->
+            val targetSeat = state.seats.firstOrNull { it.slotIndex == slotIndex } ?: return@update state
+            val holder = state.seats.firstOrNull { it.explorer == explorer && it.slotIndex != slotIndex }
+            val cleanedName = name.trim().take(12).ifEmpty {
+                nextAvailableName(state.seats, isBot, excludeSlot = slotIndex)
+            }
+            val updated = state.seats.map { seat ->
+                when {
+                    seat.slotIndex == slotIndex -> seat.copy(
+                        name = cleanedName,
+                        explorer = explorer,
+                        isBot = isBot,
+                        botDifficulty = botDifficulty
+                    )
+                    holder != null && seat.slotIndex == holder.slotIndex -> seat.copy(
+                        explorer = targetSeat.explorer
+                    )
+                    else -> seat
+                }
+            }
+            if (holder != null) {
+                showToast("Swapped ${explorer.displayName} with ${holder.name}!")
+            }
+            state.copy(seats = updated)
+        }
+    }
+
+    fun isSitePlayable(siteId: String): Boolean {
+        return siteId in userProgress.value.unlockedSiteIds || siteId == _uiState.value.trialSiteId
+    }
+
     fun selectOrUnlockSite(siteId: String) {
         val site = ExpeditionSites.byId(siteId)
         val progress = userProgress.value
